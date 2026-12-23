@@ -253,6 +253,7 @@ export interface RatesLatestResponse {
   cbnCustoms: ExchangeRate;
   parallelNgn: ExchangeRate;
   portBenchmarks: PortChargeBenchmark[];
+  calibrationByPort?: CalibrationPortStat[];
 }
 
 export interface AgentBranding {
@@ -262,4 +263,37 @@ export interface AgentBranding {
   email: string;
   address: string;
   logoDataUrl: string | null;
+}
+
+export type DocumentExtractMode = 'SHIPMENT_DOC' | 'CLOSE_OUT_BILL';
+
+export interface ExtractedShipmentDocFields {
+  docTypeGuess: DocumentType | null;
+  referenceNumber: string | null;
+  fobUsd: number | null;
+  freightUsd: number | null;
+  insuranceUsd: number | null;
+  hsCode: string | null;
+  quantity: number | null;
+  arrivalDate: string | null;
+  summaryNote: string;
+  detectedMismatches: string[];
+}
+
+export interface ExtractedCloseOutBillFields {
+  actualCustomsNgn: number | null;
+  actualPortTruckingNgn: number | null;
+  actualDemurrageNgn: number | null;
+  actualClearingDays: number | null;
+  notes: string;
+}
+
+export interface DocumentExtractResponse {
+  mode: DocumentExtractMode;
+  engine: 'GEMINI_ASSIST' | 'DETERMINISTIC_PARSER';
+  fileName: string;
+  confidence: number;
+  shipmentDocFields?: ExtractedShipmentDocFields;
+  closeOutBillFields?: ExtractedCloseOutBillFields;
+  warnings: string[];
 }
