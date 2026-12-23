@@ -490,7 +490,7 @@ apiRouter.get('/tariffs', async (c) => {
 // HS Code Suggestion
 const suggestSchema = z.object({
   query: z.string().max(300).default(''),
-  category: z.enum(['PHONE_ACCESSORIES', 'COMPUTER_PARTS', 'SOLAR']).optional(),
+  category: z.enum(['MOBILE_DEVICES', 'PHONE_ACCESSORIES', 'COMPUTER_PARTS', 'SOLAR']).optional(),
 });
 
 apiRouter.post('/tariffs/suggest', async (c) => {
@@ -525,8 +525,9 @@ const dealCheckSchema = z.object({
   customsFxRate: z.number().positive(),
   fobLevyType: z.enum(['FCS_4', 'CISS_1']).default('FCS_4'),
   targetMarginPct: z.number().min(0).max(95).default(15),
-  portName: z.enum(['APAPA', 'TINCAN', 'LEKKI']),
-  shipmentMode: z.enum(['FCL_20FT', 'FCL_40FT', 'LCL']),
+  portName: z.enum(['APAPA', 'TINCAN', 'LEKKI', 'MMIA_AIR']),
+  shipmentMode: z.enum(['FCL_20FT', 'FCL_40FT', 'LCL', 'AIR_CARGO']),
+  customPortAndTruckingNgn: z.number().min(0).optional(),
   parallelFxRate: z.number().positive().optional(),
   applyCalibration: z.boolean().optional().default(false),
   clientName: z.string().max(150).optional().nullable(),
@@ -574,12 +575,20 @@ apiRouter.post('/deal-check', async (c) => {
   const cifUsd = input.fobUsd + input.freightUsd + input.insuranceUsd;
   const clampedPaidUsd = Math.min(input.paidUsd, cifUsd);
 
+  const basePortAndTruckingNgn =
+    input.customPortAndTruckingNgn !== undefined
+      ? input.customPortAndTruckingNgn
+      : Number(benchmarkRow.port_and_trucking_ngn);
+
   const scenarioInputs = buildDefaultScenarios(effectiveParallelFx, {
-    portAndTruckingNgn: Number(benchmarkRow.port_and_trucking_ngn),
+    portAndTruckingNgn: basePortAndTruckingNgn,
     dailyDemurrageNgn: Number(benchmarkRow.daily_demurrage_ngn),
   });
 
-  let portSource = benchmarkRow.source;
+  let portSource =
+    input.customPortAndTruckingNgn !== undefined
+      ? `${benchmarkRow.source} (Custom editable estimate)`
+      : benchmarkRow.source;
   if (input.applyCalibration) {
     const calibration = await computeCalibrationStats(db);
     const stat = calibration.byPort.find((item) => item.portName === input.portName);
