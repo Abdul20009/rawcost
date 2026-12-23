@@ -46,7 +46,11 @@ export default function App() {
           : shipmentsData.shipments[0]?.id ?? null,
       );
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to connect to API server.');
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : 'Could not reach the server. Please try again in a moment.',
+      );
     } finally {
       setLoading(false);
       setIsRefreshing(false);
@@ -87,19 +91,19 @@ export default function App() {
       isRefreshing={isRefreshing}
     >
       {loading ? (
-        <div className="ledger-card p-12 flex flex-col items-center justify-center gap-3 text-[#4E5650]">
-          <Loader2 className="h-7 w-7 animate-spin text-[#0D4A3A]" />
-          <p className="text-sm font-medium">Loading live CBN rates, tariffs, and Lagos port benchmarks…</p>
+        <div className="surface-card p-12 flex flex-col items-center justify-center gap-3 text-[#475569]">
+          <Loader2 className="h-7 w-7 animate-spin text-[#059669]" />
+          <p className="text-sm font-medium">Loading today&apos;s exchange rates and port fees…</p>
         </div>
       ) : loadError || !rates ? (
-        <div className="ledger-card p-8 text-center space-y-3">
-          <AlertTriangle className="h-8 w-8 text-[#B91C1C] mx-auto" />
-          <h2 className="text-base font-bold text-[#171A17]">Backend Connection Issue</h2>
-          <p className="text-sm text-[#4E5650] max-w-md mx-auto">
-            {loadError ?? 'Exchange rates could not be loaded from the PostgreSQL backend.'}
+        <div className="surface-card p-8 text-center space-y-3 max-w-lg mx-auto">
+          <AlertTriangle className="h-8 w-8 text-[#DC2626] mx-auto" />
+          <h2 className="text-lg font-bold text-[#0F172A]">Unable to load rates</h2>
+          <p className="text-sm text-[#475569]">
+            {loadError ?? 'We could not load the latest exchange rates right now. Please try again.'}
           </p>
           <button type="button" onClick={() => void loadAll(true)} className="btn-primary">
-            Retry Connection
+            Try Again
           </button>
         </div>
       ) : (
@@ -152,7 +156,10 @@ export default function App() {
               calibrationStats={calibrationStats}
               onSelectShipment={setSelectedShipmentId}
               onShipmentUpdated={handleShipmentUpsert}
-              onCalibrationUpdated={setCalibrationStats}
+              onCalibrationUpdated={(stats) => {
+                setCalibrationStats(stats);
+                setRates((prev) => (prev ? { ...prev, calibrationByPort: stats.byPort } : prev));
+              }}
             />
           )}
 
@@ -163,6 +170,7 @@ export default function App() {
               selectedShipmentId={selectedShipmentId}
               onSelectShipment={setSelectedShipmentId}
               onShipmentUpdated={handleShipmentUpsert}
+              onBackToResults={() => setActiveScreen('results')}
             />
           )}
         </>
