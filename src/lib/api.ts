@@ -75,6 +75,7 @@ export const api = {
     targetMarginPct: number;
     portName: PortName;
     shipmentMode: ShipmentMode;
+    customPortAndTruckingNgn?: number;
     parallelFxRate: number;
     applyCalibration?: boolean;
     clientName?: string | null;
