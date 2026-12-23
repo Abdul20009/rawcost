@@ -39,9 +39,12 @@ interface DealCheckFormProps {
 }
 
 const CHARGER_HS_CODE = '8504.40.90.00';
+const SMARTPHONE_HS_CODE = '8517.13.00.00';
+const DEFAULT_MMIA_ESTIMATE_NGN = 350000;
 
 const CATEGORIES: Array<{ id: TariffCategory | 'ALL'; label: string }> = [
   { id: 'ALL', label: 'All' },
+  { id: 'MOBILE_DEVICES', label: 'Phones & Tablets' },
   { id: 'PHONE_ACCESSORIES', label: 'Phone Accessories' },
   { id: 'COMPUTER_PARTS', label: 'Computer Parts' },
   { id: 'SOLAR', label: 'Solar Equipment' },
@@ -51,13 +54,22 @@ const SHORT_PORT_LABELS: Record<PortName, string> = {
   APAPA: 'Apapa',
   TINCAN: 'Tin Can',
   LEKKI: 'Lekki',
+  MMIA_AIR: 'Air (MMIA)',
 };
 
-const SHORT_MODE_LABELS: Record<ShipmentMode, string> = {
+const SHORT_MODE_LABELS: Record<Exclude<ShipmentMode, 'AIR_CARGO'>, string> = {
   FCL_20FT: '20ft Full',
   FCL_40FT: '40ft Full',
   LCL: 'Shared (LCL)',
 };
+
+function formatPermitBadge(permit: string): string {
+  const lower = permit.toLowerCase();
+  if (lower.includes('approval') || lower.includes('registration')) {
+    return `Needs ${permit}`;
+  }
+  return `Needs ${permit} permit`;
+}
 
 function resolveDefaultChargerHs(tariffs: TariffRate[]): string {
   return tariffs.find((t) => t.hsCode === CHARGER_HS_CODE)?.hsCode ?? tariffs[0]?.hsCode ?? CHARGER_HS_CODE;
@@ -67,6 +79,8 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
   const [title, setTitle] = useState('65W USB-C GaN Chargers');
   const [categoryFilter, setCategoryFilter] = useState<TariffCategory | 'ALL'>('PHONE_ACCESSORIES');
   const [suggestions, setSuggestions] = useState<TariffSuggestion[]>([]);
+  const [noExactMatch, setNoExactMatch] = useState(false);
+  const [lastMatchedQuery, setLastMatchedQuery] = useState('');
   const [needsAgentReview, setNeedsAgentReview] = useState(false);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [selectedHsCode, setSelectedHsCode] = useState(() => resolveDefaultChargerHs(tariffs));
@@ -93,6 +107,12 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
   const [targetMarginPct, setTargetMarginPct] = useState('15');
   const [portName, setPortName] = useState<PortName>('TINCAN');
   const [shipmentMode, setShipmentMode] = useState<ShipmentMode>('FCL_20FT');
+  const [airFreightEstimateNgn, setAirFreightEstimateNgn] = useState(() => {
+    const mmia = rates.portBenchmarks.find(
+      (b) => b.portName === 'MMIA_AIR' && b.shipmentMode === 'AIR_CARGO',
+    );
+    return String(mmia?.portAndTruckingNgn ?? DEFAULT_MMIA_ESTIMATE_NGN);
+  });
   const [applyCalibration, setApplyCalibration] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -102,13 +122,17 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
   const userEditedTitleRef = useRef(false);
 
   useEffect(() => {
-    if (tariffs.length > 0 && !tariffs.some((t) => t.hsCode === selectedHsCode)) {
+    if (
+      selectedHsCode &&
+      tariffs.length > 0 &&
+      !tariffs.some((t) => t.hsCode === selectedHsCode)
+    ) {
       setSelectedHsCode(resolveDefaultChargerHs(tariffs));
     }
   }, [tariffs, selectedHsCode]);
 
   const selectedTariff = useMemo(
-    () => tariffs.find((t) => t.hsCode === selectedHsCode) ?? tariffs[0],
+    () => (selectedHsCode ? tariffs.find((t) => t.hsCode === selectedHsCode) ?? null : null),
     [tariffs, selectedHsCode],
   );
 
@@ -124,9 +148,13 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
     () =>
       rates.portBenchmarks.find(
         (b) => b.portName === portName && b.shipmentMode === shipmentMode,
-      ) ?? rates.portBenchmarks[0],
+      ) ??
+      rates.portBenchmarks.find((b) => b.portName === portName) ??
+      rates.portBenchmarks[0],
     [rates.portBenchmarks, portName, shipmentMode],
   );
+
+  const airEstimateNum = Math.max(0, Number(airFreightEstimateNgn) || 0);
 
   const portCalibration = useMemo(
     () => rates.calibrationByPort?.find((c) => c.portName === portName) ?? null,
@@ -150,14 +178,28 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
   const balanceLeftUsd = Math.max(0, goodsAndShippingUsd - paidUsdComputed);
 
   async function runMatch(queryText: string, cat: TariffCategory | 'ALL') {
+    const trimmed = queryText.trim();
     setIsSuggesting(true);
     setError(null);
     try {
-      const res = await api.suggestTariffs(queryText, cat === 'ALL' ? undefined : cat);
+      const res = await api.suggestTariffs(trimmed, cat === 'ALL' ? undefined : cat);
       setSuggestions(res.suggestions);
-      if (res.suggestions.length > 0) {
-        setSelectedHsCode(res.suggestions[0].hsCode);
-        setNeedsAgentReview(res.needsAgentReview);
+      setLastMatchedQuery(trimmed);
+
+      const topConfidence = res.suggestions[0]?.confidence ?? 0;
+      const isLowConfidence =
+        Boolean(res.noExactMatch) || res.suggestions.length === 0 || topConfidence < 65;
+
+      if (isLowConfidence) {
+        // Safe fallback: never silently auto-select a wrong HS code
+        setNoExactMatch(true);
+        setSelectedHsCode('');
+        setNeedsAgentReview(true);
+      } else {
+        const best = res.suggestions[0];
+        setNoExactMatch(false);
+        setSelectedHsCode(best.hsCode);
+        setNeedsAgentReview(res.needsAgentReview || best.hsCode === SMARTPHONE_HS_CODE);
       }
     } catch (err) {
       setError(
@@ -187,6 +229,8 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
     setCategoryFilter('PHONE_ACCESSORIES');
     setSelectedHsCode(resolveDefaultChargerHs(tariffs));
     setSuggestions([]);
+    setNoExactMatch(false);
+    setLastMatchedQuery('');
     setNeedsAgentReview(false);
     setQuantity('1000');
     setSellingPriceNgn('36000');
@@ -218,6 +262,10 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
 
     if (!title.trim() || title.trim().length < 2) {
       setError('Please enter what product you are buying.');
+      return;
+    }
+    if (!selectedHsCode) {
+      setError('Please pick the closest product code below before checking your profit.');
       return;
     }
     if (!Number.isFinite(qty) || qty < 1) {
@@ -254,7 +302,8 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
         fobLevyType,
         targetMarginPct: Number(targetMarginPct) || 15,
         portName,
-        shipmentMode,
+        shipmentMode: portName === 'MMIA_AIR' ? 'AIR_CARGO' : shipmentMode,
+        customPortAndTruckingNgn: portName === 'MMIA_AIR' ? airEstimateNum : undefined,
         parallelFxRate: pFx,
         applyCalibration: Boolean(portCalibration && portCalibration.sampleCount > 0 && applyCalibration),
       });
@@ -387,6 +436,37 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
               </div>
             </div>
 
+            {/* No exact match amber warning */}
+            {noExactMatch && (
+              <div
+                id="no-exact-match-warning"
+                role="alert"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3.5 text-sm text-[#92400E]"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#D97706]" />
+                  <span>
+                    No exact product match found for &lsquo;{lastMatchedQuery || title}&rsquo;. Pick
+                    the closest item below or confirm the code with a clearing agent before paying
+                    your supplier.
+                  </span>
+                </div>
+                <button
+                  id="btn-toggle-catalog"
+                  type="button"
+                  onClick={() => setShowFullCatalog((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309] hover:text-[#92400E] shrink-0 self-start sm:self-center cursor-pointer"
+                >
+                  {showFullCatalog ? 'Close list' : 'Browse full list'}
+                  {showFullCatalog ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            )}
+
             {/* Auto-matched product code */}
             {selectedTariff && (
               <div className="surface-subtle p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -409,14 +489,23 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
                     )}
                     {selectedTariff.requiresPermit && (
                       <span className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-xs font-semibold text-[#B45309]">
-                        <ShieldAlert className="h-3.5 w-3.5" />
-                        Needs {selectedTariff.requiresPermit} permit
+                        <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                        {formatPermitBadge(selectedTariff.requiresPermit)}
                       </span>
                     )}
                   </div>
                   <p className="text-sm font-medium text-[#0F172A]">
                     {selectedTariff.description}
                   </p>
+                  {selectedTariff.hsCode === SMARTPHONE_HS_CODE && (
+                    <p
+                      id="smartphone-duty-note"
+                      className="text-xs font-medium text-[#B45309]"
+                    >
+                      Confirm exact duty &amp; any levy with a licensed clearing agent — published
+                      rates vary between 5% and 20%.
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -449,6 +538,10 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
                         onClick={() => {
                           userEditedTitleRef.current = false;
                           setSelectedHsCode(sug.hsCode);
+                          setNoExactMatch(false);
+                          if (sug.hsCode === SMARTPHONE_HS_CODE) {
+                            setNeedsAgentReview(true);
+                          }
                         }}
                         className={`w-full text-left rounded-xl border px-3.5 py-3 transition-colors cursor-pointer ${
                           isSelected
@@ -496,7 +589,11 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
                       onClick={() => {
                         userEditedTitleRef.current = false;
                         setSelectedHsCode(item.hsCode);
+                        setNoExactMatch(false);
                         setShowFullCatalog(false);
+                        if (item.hsCode === SMARTPHONE_HS_CODE) {
+                          setNeedsAgentReview(true);
+                        }
                       }}
                       className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition-colors cursor-pointer ${
                         active ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-white hover:bg-[#F8FAFC] text-[#0F172A]'
@@ -858,20 +955,27 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
               </div>
             </div>
 
-            {/* Lagos Port Picker */}
+            {/* Lagos Port / Airport Picker */}
             <div className="space-y-2.5 pt-2 border-t border-[#F1F5F9]">
               <span className="block text-sm font-medium text-[#0F172A]">
-                Which Lagos port?
+                Which Lagos port or airport?
               </span>
-              <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-                {(['APAPA', 'TINCAN', 'LEKKI'] as PortName[]).map((p) => {
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+                {(['APAPA', 'TINCAN', 'LEKKI', 'MMIA_AIR'] as PortName[]).map((p) => {
                   const active = portName === p;
                   return (
                     <button
                       key={p}
                       id={`port-btn-${p}`}
                       type="button"
-                      onClick={() => setPortName(p)}
+                      onClick={() => {
+                        setPortName(p);
+                        if (p === 'MMIA_AIR') {
+                          setShipmentMode('AIR_CARGO');
+                        } else if (shipmentMode === 'AIR_CARGO') {
+                          setShipmentMode('FCL_20FT');
+                        }
+                      }}
                       className={`min-h-[44px] rounded-xl border px-2 py-2.5 text-center text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                         active
                           ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
@@ -885,32 +989,58 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
               </div>
             </div>
 
-            {/* Container Mode Picker */}
-            <div className="space-y-2.5">
-              <span className="block text-sm font-medium text-[#0F172A]">
-                Container type
-              </span>
-              <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-                {(['FCL_20FT', 'FCL_40FT', 'LCL'] as ShipmentMode[]).map((m) => {
-                  const active = shipmentMode === m;
-                  return (
-                    <button
-                      key={m}
-                      id={`mode-btn-${m}`}
-                      type="button"
-                      onClick={() => setShipmentMode(m)}
-                      className={`min-h-[44px] rounded-xl border px-1.5 sm:px-2.5 py-2.5 text-center text-xs sm:text-sm font-semibold transition-colors cursor-pointer leading-tight ${
-                        active
-                          ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
-                          : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]'
-                      }`}
-                    >
-                      {SHORT_MODE_LABELS[m]}
-                    </button>
-                  );
-                })}
+            {/* Container Mode Picker or Editable Air Freight Estimate */}
+            {portName === 'MMIA_AIR' ? (
+              <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                <label
+                  htmlFor="input-air-estimate"
+                  className="block text-sm font-medium text-[#0F172A]"
+                >
+                  Air Freight clearing &amp; handling estimate (₦) — editable
+                </label>
+                <input
+                  id="input-air-estimate"
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={airFreightEstimateNgn}
+                  onChange={(e) => setAirFreightEstimateNgn(e.target.value)}
+                  className="field-input font-semibold tabular-nums bg-white"
+                />
+                <p className="text-xs text-[#64748B]">
+                  Editable placeholder estimate for MMIA / Lagos Airport cargo handling and local
+                  delivery (phones and laptops typically ship by air, not sea container).
+                </p>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-2.5">
+                <span className="block text-sm font-medium text-[#0F172A]">
+                  Container type
+                </span>
+                <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+                  {(['FCL_20FT', 'FCL_40FT', 'LCL'] as Array<Exclude<ShipmentMode, 'AIR_CARGO'>>).map(
+                    (m) => {
+                      const active = shipmentMode === m;
+                      return (
+                        <button
+                          key={m}
+                          id={`mode-btn-${m}`}
+                          type="button"
+                          onClick={() => setShipmentMode(m)}
+                          className={`min-h-[44px] rounded-xl border px-1.5 sm:px-2.5 py-2.5 text-center text-xs sm:text-sm font-semibold transition-colors cursor-pointer leading-tight ${
+                            active
+                              ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
+                              : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1]'
+                          }`}
+                        >
+                          {SHORT_MODE_LABELS[m]}
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Past bills calibration toggle */}
             {portCalibration && portCalibration.sampleCount > 0 && (
@@ -985,11 +1115,16 @@ export function DealCheckForm({ rates, tariffs, onCreated }: DealCheckFormProps)
                 <Anchor className="h-4 w-4 text-[#059669] shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <div className="font-semibold text-[#0F172A]">
-                    {PORT_LABELS[selectedBenchmark.portName]} · {MODE_LABELS[selectedBenchmark.shipmentMode]}
+                    {PORT_LABELS[portName]} ·{' '}
+                    {MODE_LABELS[portName === 'MMIA_AIR' ? 'AIR_CARGO' : shipmentMode]}
                   </div>
                   <div className="tabular-nums">
-                    Typical port &amp; trucking: {formatNgn(selectedBenchmark.portAndTruckingNgn)} ·{' '}
-                    {selectedBenchmark.freeDaysDefault} free days
+                    {portName === 'MMIA_AIR' ? 'Editable clearing estimate' : 'Typical port & trucking'}
+                    :{' '}
+                    {formatNgn(
+                      portName === 'MMIA_AIR' ? airEstimateNum : selectedBenchmark.portAndTruckingNgn,
+                    )}{' '}
+                    · {selectedBenchmark.freeDaysDefault} free days
                   </div>
                   <div className="text-[#64748B] tabular-nums">
                     Customs rate locked at {formatFx(Number(customsFxRate) || rates.cbnCustoms.rate, 0)}
