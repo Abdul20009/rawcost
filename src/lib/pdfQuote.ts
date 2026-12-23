@@ -219,7 +219,7 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
   doc.setTextColor(108, 116, 109);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
-  doc.text('Generated with LandedNG Predictive Import Intelligence', pageWidth / 2, pageHeight - 16, {
+  doc.text('Generated with RawCost', pageWidth / 2, pageHeight - 16, {
     align: 'center',
   });
 

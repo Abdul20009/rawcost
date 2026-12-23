@@ -1,4 +1,4 @@
-# LandedNG — Predictive Import Intelligence
+# RawCost
 
 Mobile-first web app for Nigerian importers and clearing agents on the **China-to-Lagos** corridor.
 
@@ -34,7 +34,7 @@ npm run dev:client
 
 ```bash
 # 1. Provision D1 (copy returned database_id into wrangler.toml)
-wrangler d1 create landedng-db
+wrangler d1 create rawcost-db
 
 # 2. Apply migrations & seed remote D1
 npm run db:migrate:remote
@@ -44,7 +44,7 @@ npm run db:seed:remote
 npm run deploy:worker
 
 # 4. Build frontend pointing at your Worker URL & deploy to Pages
-VITE_API_URL=https://landedng-api.<subdomain>.workers.dev npm run build
+VITE_API_URL=https://rawcost-api.<subdomain>.workers.dev npm run build
 npm run deploy:pages
 ```
 

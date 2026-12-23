@@ -456,7 +456,7 @@ async function computeCalibrationStats(db: D1Database) {
 apiRouter.get('/health', (c) => {
   return c.json({
     status: 'ok',
-    service: 'predictive-import-intelligence-api',
+    service: 'rawcost-api',
     database: 'd1',
   });
 });

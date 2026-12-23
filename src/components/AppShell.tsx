@@ -57,10 +57,10 @@ export function AppShell({
               className="flex items-center gap-2 sm:gap-2.5 shrink-0 cursor-pointer"
             >
               <span className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-[#059669] text-white text-xs sm:text-sm font-extrabold tracking-tight">
-                LN
+                RC
               </span>
               <span className="text-base sm:text-lg font-extrabold tracking-tight text-[#0F172A]">
-                LandedNG
+                RawCost
               </span>
             </button>
 

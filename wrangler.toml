@@ -1,12 +1,12 @@
-name = "landedng-api"
+name = "rawcost-api"
 main = "server/worker.ts"
 compatibility_date = "2025-05-01"
 workers_dev = true
 
 [[d1_databases]]
 binding = "DB"
-database_name = "landedng-db"
-database_id = "ef917d19-6b61-4def-81c4-e1a4fe57f70c"
+database_name = "rawcost-db"
+database_id = "6d67aa2c-4ba3-44d1-a07a-1a16299f0e94"
 migrations_dir = "migrations"
 
 [triggers]

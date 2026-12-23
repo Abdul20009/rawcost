@@ -1,4 +1,4 @@
--- LandedNG initial schema for Cloudflare D1 (SQLite)
+-- RawCost initial schema for Cloudflare D1 (SQLite)
 
 CREATE TABLE IF NOT EXISTS tariff_rates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

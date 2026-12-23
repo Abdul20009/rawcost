@@ -26,7 +26,7 @@ app.notFound((c) => {
   if (c.req.path.startsWith('/api')) {
     return c.json({ error: 'Not found' }, 404);
   }
-  return c.text('LandedNG API Worker', 404);
+  return c.text('RawCost API Worker', 404);
 });
 
 app.onError((err, c) => {

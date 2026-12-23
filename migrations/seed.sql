@@ -1,4 +1,4 @@
--- Idempotent starter seed data for LandedNG (Cloudflare D1 / SQLite)
+-- Idempotent starter seed data for RawCost (Cloudflare D1 / SQLite)
 
 -- 30 ECOWAS CET starter HS codes (10 PHONE_ACCESSORIES, 10 COMPUTER_PARTS, 10 SOLAR)
 INSERT INTO tariff_rates (hs_code, description, category, duty_rate, is_vat_exempt, requires_permit, source, effective_date) VALUES

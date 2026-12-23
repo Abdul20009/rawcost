@@ -30,7 +30,7 @@ interface AgentViewProps {
   onBackToResults?: () => void;
 }
 
-const BRANDING_STORAGE_KEY = 'landedng_agent_branding_v1';
+const BRANDING_STORAGE_KEY = 'rawcost_agent_branding_v1';
 
 const DEFAULT_BRANDING: AgentBranding = {
   agencyName: 'Marina Maritime Clearing Ltd',
@@ -515,7 +515,7 @@ export function AgentView({
                   />
                 ) : (
                   <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white/20 text-base font-extrabold">
-                    {(branding.agencyName || 'LN').slice(0, 2).toUpperCase()}
+                    {(branding.agencyName || 'RC').slice(0, 2).toUpperCase()}
                   </div>
                 )}
                 <div>
