@@ -1,14 +1,8 @@
 import type { ReactNode } from 'react';
-import {
-  Calculator,
-  Scale,
-  Ship,
-  FileBarChart2,
-  ShieldCheck,
-  RefreshCw,
-} from 'lucide-react';
-import { formatDateShort, formatFx } from '../lib/format.ts';
+import { Check, FileDown, RefreshCw } from 'lucide-react';
+import { formatFx } from '../lib/format.ts';
 import type { RatesLatestResponse } from '../lib/types.ts';
+import { GLOSSARY, InfoTooltip } from './InfoTooltip.tsx';
 
 export type ScreenId = 'deal-check' | 'results' | 'shipment-desk' | 'close-out' | 'agent-view';
 
@@ -23,17 +17,16 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS: Array<{
-  id: ScreenId;
+const WORKFLOW_STEPS: Array<{
+  id: Exclude<ScreenId, 'agent-view'>;
+  number: number;
   label: string;
   mobileLabel: string;
-  icon: typeof Calculator;
 }> = [
-  { id: 'deal-check', label: 'New Deal Check', mobileLabel: 'Deal', icon: Calculator },
-  { id: 'results', label: 'Decision Engine', mobileLabel: 'Results', icon: Scale },
-  { id: 'shipment-desk', label: 'Shipment Desk', mobileLabel: 'Desk', icon: Ship },
-  { id: 'close-out', label: 'Close-Out', mobileLabel: 'Actuals', icon: FileBarChart2 },
-  { id: 'agent-view', label: 'Agent View', mobileLabel: 'Agent', icon: ShieldCheck },
+  { id: 'deal-check', number: 1, label: 'Enter Order', mobileLabel: 'Order' },
+  { id: 'results', number: 2, label: 'Profit & Risk', mobileLabel: 'Profit' },
+  { id: 'shipment-desk', number: 3, label: 'Track Shipment', mobileLabel: 'Track' },
+  { id: 'close-out', number: 4, label: 'Final Bills', mobileLabel: 'Bills' },
 ];
 
 export function AppShell({
@@ -46,167 +39,230 @@ export function AppShell({
   isRefreshing,
   children,
 }: AppShellProps) {
-  return (
-    <div className="min-h-screen bg-[#F7F6F2] text-[#171A17] pb-20 lg:pb-10">
-      {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-[#E5E2D9] bg-[#FFFFFF]/95 backdrop-blur-sm">
-        <div className="mx-auto max-w-7xl px-3 sm:px-6">
-          <div className="flex h-15 sm:h-16 items-center justify-between gap-2 sm:gap-3">
-            {/* Brand */}
-            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-              <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-[#0D4A3A] text-white font-extrabold text-xs sm:text-sm tracking-tight">
-                LN
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm sm:text-base font-extrabold tracking-tight text-[#171A17] whitespace-nowrap">
-                    LandedNG
-                  </span>
-                  <span className="hidden sm:inline-block rounded-md bg-[#EBF3F0] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#0D4A3A]">
-                    China → Lagos
-                  </span>
-                </div>
-                <p className="hidden sm:block text-[11px] text-[#6C746D] leading-tight truncate">
-                  Predictive Import Intelligence · Know your real cost before you wire
-                </p>
-              </div>
-            </div>
+  const activeStepIndex = WORKFLOW_STEPS.findIndex((step) => step.id === activeScreen);
+  const isQuoteView = activeScreen === 'agent-view';
+  const mobileProgressPct =
+    activeStepIndex >= 0 ? ((activeStepIndex + 1) / WORKFLOW_STEPS.length) * 100 : 100;
 
-            {/* Live FX Provenance Pills */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              {rates ? (
-                <div className="flex items-center gap-1 sm:gap-2">
-                  <div
-                    className="rounded-lg border border-[#E5E2D9] bg-[#FAF9F5] px-2 sm:px-2.5 py-1 text-right"
-                    title={`${rates.cbnCustoms.source} (${formatDateShort(rates.cbnCustoms.effectiveDate)})`}
-                  >
-                    <div className="text-[8px] sm:text-[9px] font-semibold uppercase tracking-wider text-[#6C746D] leading-none whitespace-nowrap">
-                      <span className="sm:hidden">CBN</span>
-                      <span className="hidden sm:inline">CBN Customs</span>
-                    </div>
-                    <div className="font-mono text-[11px] sm:text-xs font-bold text-[#0D4A3A] tabular-nums mt-0.5">
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] pb-28 lg:pb-12">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+          <div className="flex h-14 sm:h-16 items-center justify-between gap-2 sm:gap-3">
+            {/* Brand */}
+            <button
+              type="button"
+              onClick={() => onSelectScreen('deal-check')}
+              className="flex items-center gap-2 sm:gap-2.5 shrink-0 cursor-pointer"
+            >
+              <span className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-[#059669] text-white text-xs sm:text-sm font-extrabold tracking-tight">
+                LN
+              </span>
+              <span className="text-base sm:text-lg font-extrabold tracking-tight text-[#0F172A]">
+                LandedNG
+              </span>
+            </button>
+
+            {/* Right: Desktop FX Pill + PDF Quote (all widths) + Refresh */}
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              {rates && (
+                <div className="hidden md:flex items-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-1.5 gap-3.5">
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <span className="text-[11px] font-medium text-[#64748B]">
+                      Official Customs Rate
+                    </span>
+                    <span className="text-xs font-bold text-[#0F172A] tabular-nums">
                       {formatFx(rates.cbnCustoms.rate, 0)}
-                    </div>
+                    </span>
+                    <InfoTooltip
+                      term="Official Customs Rate"
+                      text={GLOSSARY.officialCustomsRate}
+                      align="center"
+                    />
                   </div>
-                  <div
-                    className="rounded-lg border border-[#E5E2D9] bg-[#FAF9F5] px-2 sm:px-2.5 py-1 text-right"
-                    title={`${rates.parallelNgn.source} (${formatDateShort(rates.parallelNgn.effectiveDate)})`}
-                  >
-                    <div className="text-[8px] sm:text-[9px] font-semibold uppercase tracking-wider text-[#6C746D] leading-none whitespace-nowrap">
-                      Parallel
-                    </div>
-                    <div className="font-mono text-[11px] sm:text-xs font-bold text-[#171A17] tabular-nums mt-0.5">
+                  <span className="h-3.5 w-px bg-[#E2E8F0]" aria-hidden="true" />
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <span className="text-[11px] font-medium text-[#64748B]">Market Rate</span>
+                    <span className="text-xs font-bold text-[#059669] tabular-nums">
                       {formatFx(rates.parallelNgn.rate, 0)}
-                    </div>
+                    </span>
+                    <InfoTooltip term="Market Rate" text={GLOSSARY.marketRate} align="right" />
                   </div>
                 </div>
-              ) : (
-                <div className="text-xs text-[#6C746D]">Loading rates…</div>
               )}
+
+              <button
+                id="btn-header-pdf-quote"
+                type="button"
+                onClick={() => onSelectScreen('agent-view')}
+                className={`relative inline-flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 min-h-[38px] text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  isQuoteView
+                    ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
+                    : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                <FileDown className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">PDF Quote</span>
+                <span className="hidden sm:inline">Share PDF Quote</span>
+                {pendingReviewCount > 0 && (
+                  <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#D97706] px-1 text-[10px] font-bold text-white tabular-nums">
+                    {pendingReviewCount}
+                  </span>
+                )}
+              </button>
 
               <button
                 id="btn-refresh-data"
                 type="button"
                 onClick={onRefresh}
                 disabled={isRefreshing}
-                aria-label="Refresh rates and shipments"
-                className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-[#E5E2D9] bg-white text-[#4E5650] hover:bg-[#F0EEE7] hover:text-[#171A17] transition-colors cursor-pointer"
+                aria-label="Refresh rates and orders"
+                title="Refresh rates and orders"
+                className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A] transition-colors cursor-pointer"
               >
-                <RefreshCw className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
+        </div>
 
-          {/* Desktop Tab Bar */}
-          <nav
-            aria-label="Primary sections"
-            className="hidden lg:flex items-center gap-1 -mb-px overflow-x-auto"
-          >
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeScreen === item.id;
-              const badgeCount =
-                item.id === 'shipment-desk'
-                  ? activePortCount
-                  : item.id === 'agent-view'
-                    ? pendingReviewCount
-                    : 0;
+        {/* Mobile Full-Width 2-Column Live FX Strip */}
+        {rates && (
+          <div className="md:hidden border-t border-[#F1F5F9] bg-[#F8FAFC]">
+            <div className="mx-auto max-w-6xl grid grid-cols-2 divide-x divide-[#E2E8F0]">
+              <div className="flex items-center justify-center gap-1.5 px-2 py-2 text-[11px] whitespace-nowrap">
+                <span className="font-medium text-[#64748B]">Customs Rate</span>
+                <span className="font-bold text-[#0F172A] tabular-nums">
+                  {formatFx(rates.cbnCustoms.rate, 0)}
+                </span>
+                <InfoTooltip
+                  term="Official Customs Rate"
+                  text={GLOSSARY.officialCustomsRate}
+                  align="left"
+                />
+              </div>
+              <div className="flex items-center justify-center gap-1.5 px-2 py-2 text-[11px] whitespace-nowrap">
+                <span className="font-medium text-[#64748B]">Market Rate</span>
+                <span className="font-bold text-[#059669] tabular-nums">
+                  {formatFx(rates.parallelNgn.rate, 0)}
+                </span>
+                <InfoTooltip term="Market Rate" text={GLOSSARY.marketRate} align="right" />
+              </div>
+            </div>
+          </div>
+        )}
 
-              return (
-                <button
-                  key={item.id}
-                  id={`nav-tab-${item.id}`}
-                  type="button"
-                  onClick={() => onSelectScreen(item.id)}
-                  className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                    isActive
-                      ? 'border-[#0D4A3A] text-[#0D4A3A]'
-                      : 'border-transparent text-[#4E5650] hover:border-[#D5D0C4] hover:text-[#171A17]'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  {item.label}
-                  {badgeCount > 0 && (
-                    <span
-                      className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10px] font-bold tabular-nums ${
+        {/* Desktop Numbered 4-Step Progress Bar */}
+        <div className="hidden lg:block border-t border-[#F1F5F9] bg-white">
+          <div className="mx-auto max-w-6xl px-6 py-3">
+            <nav aria-label="Order steps" className="flex items-center justify-between gap-2">
+              {WORKFLOW_STEPS.map((step, index) => {
+                const isActive = activeScreen === step.id;
+                const isCompleted = activeStepIndex > index;
+                const showTrackBadge = step.id === 'shipment-desk' && activePortCount > 0;
+
+                return (
+                  <div key={step.id} className="flex items-center flex-1 last:flex-none">
+                    <button
+                      id={`nav-step-${step.id}`}
+                      type="button"
+                      onClick={() => onSelectScreen(step.id)}
+                      className={`group inline-flex items-center gap-2.5 rounded-full px-3 py-1.5 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                         isActive
-                          ? 'bg-[#0D4A3A] text-white'
-                          : 'bg-[#FEF3DC] text-[#B45309]'
+                          ? 'bg-[#ECFDF5] text-[#047857]'
+                          : isCompleted
+                            ? 'text-[#0F172A] hover:bg-[#F8FAFC]'
+                            : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A]'
                       }`}
                     >
-                      {badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold tabular-nums transition-colors ${
+                          isActive
+                            ? 'bg-[#059669] text-white'
+                            : isCompleted
+                              ? 'bg-[#059669]/15 text-[#059669]'
+                              : 'bg-[#F1F5F9] text-[#64748B] group-hover:bg-[#E2E8F0]'
+                        }`}
+                      >
+                        {isCompleted ? <Check className="h-3.5 w-3.5 stroke-[2.5]" /> : step.number}
+                      </span>
+                      <span>{step.label}</span>
+                      {showTrackBadge && (
+                        <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#FEF3C7] px-1.5 text-[11px] font-bold text-[#B45309] tabular-nums">
+                          {activePortCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {index < WORKFLOW_STEPS.length - 1 && (
+                      <div className="mx-3 h-px flex-1 bg-[#E2E8F0]" aria-hidden="true">
+                        <div
+                          className={`h-full transition-all duration-300 ${
+                            activeStepIndex > index ? 'w-full bg-[#059669]' : 'w-0'
+                          }`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+          </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7">
+      <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
         {children}
       </main>
 
-      {/* Mobile Bottom Navigation */}
+      {/* Mobile Bottom 4-Step Bar with Top Progress Indicator */}
       <nav
-        aria-label="Mobile navigation"
-        className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E5E2D9] bg-[#FFFFFF]/95 backdrop-blur-sm lg:hidden"
+        aria-label="Mobile order steps"
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E2E8F0] bg-white/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
-        <div className="grid grid-cols-5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeScreen === item.id;
-            const badgeCount =
-              item.id === 'shipment-desk'
-                ? activePortCount
-                : item.id === 'agent-view'
-                  ? pendingReviewCount
-                  : 0;
+        <div className="h-[3px] w-full bg-[#F1F5F9]" aria-hidden="true">
+          <div
+            className="h-full bg-[#059669] transition-all duration-300"
+            style={{ width: `${mobileProgressPct}%` }}
+          />
+        </div>
+        <div className="grid grid-cols-4">
+          {WORKFLOW_STEPS.map((step, index) => {
+            const isActive = activeScreen === step.id;
+            const isCompleted = activeStepIndex > index;
+            const showTrackBadge = step.id === 'shipment-desk' && activePortCount > 0;
 
             return (
               <button
-                key={item.id}
-                id={`mobile-nav-${item.id}`}
+                key={step.id}
+                id={`mobile-step-${step.id}`}
                 type="button"
-                onClick={() => onSelectScreen(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 py-2.5 text-[10px] font-semibold transition-colors cursor-pointer ${
-                  isActive ? 'text-[#0D4A3A]' : 'text-[#6C746D]'
+                onClick={() => onSelectScreen(step.id)}
+                className={`relative flex min-h-[60px] flex-col items-center justify-center gap-1 py-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  isActive ? 'text-[#059669]' : 'text-[#64748B]'
                 }`}
               >
                 <span className="relative">
-                  <Icon className="h-5 w-5" />
-                  {badgeCount > 0 && (
-                    <span className="absolute -top-1 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#B45309] px-1 text-[9px] font-bold text-white tabular-nums">
-                      {badgeCount}
+                  <span
+                    className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
+                      isActive
+                        ? 'bg-[#059669] text-white'
+                        : isCompleted
+                          ? 'bg-[#ECFDF5] text-[#059669]'
+                          : 'bg-[#F1F5F9] text-[#64748B]'
+                    }`}
+                  >
+                    {isCompleted ? <Check className="h-3.5 w-3.5 stroke-[2.5]" /> : step.number}
+                  </span>
+                  {showTrackBadge && (
+                    <span className="absolute -top-1 -right-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#D97706] px-1 text-[9px] font-bold text-white tabular-nums">
+                      {activePortCount}
                     </span>
                   )}
                 </span>
-                <span>{item.mobileLabel}</span>
-                {isActive && (
-                  <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#0D4A3A]" />
-                )}
+                <span>{step.mobileLabel}</span>
               </button>
             );
           })}
