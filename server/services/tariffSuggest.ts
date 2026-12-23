@@ -5,6 +5,87 @@ import type {
   TariffSuggestion,
 } from '../../src/lib/types.ts';
 
+export const SMARTPHONE_HS_CODE = '8517.13.00.00';
+
+const SMARTPHONE_SINGLE_KEYWORDS = new Set([
+  'iphone',
+  'samsung',
+  'galaxy',
+  'tecno',
+  'infinix',
+  'redmi',
+  'xiaomi',
+  'pixel',
+  'oppo',
+  'vivo',
+  'android',
+  'smartphone',
+  'smartphones',
+  'handset',
+  'handsets',
+]);
+
+const SMARTPHONE_PHRASES = [
+  'mobile phone',
+  'mobile phones',
+  'smart phone',
+  'smart phones',
+  'cell phone',
+  'cell phones',
+  'pro max',
+];
+
+const ACCESSORY_SINGLE_KEYWORDS = new Set([
+  'case',
+  'cases',
+  'cover',
+  'covers',
+  'pouch',
+  'pouches',
+  'glass',
+  'tempered',
+  'protector',
+  'protectors',
+  'charger',
+  'chargers',
+  'charging',
+  'adapter',
+  'adapters',
+  'cable',
+  'cables',
+  'cord',
+  'cords',
+  'earbud',
+  'earbuds',
+  'earphone',
+  'earphones',
+  'headset',
+  'headsets',
+  'headphone',
+  'headphones',
+  'airpod',
+  'airpods',
+  'earpod',
+  'earpods',
+  'powerbank',
+  'powerbanks',
+  'qi',
+  'magsafe',
+  'lcd',
+  'oled',
+  'screen',
+  'display',
+  'replacement',
+  'battery',
+  'batteries',
+  'smartwatch',
+  'smartwatches',
+  'band',
+  'gan',
+]);
+
+const ACCESSORY_PHRASES = ['power bank', 'power banks', 'wireless charger', 'screen protector'];
+
 const SYNONYMS: Record<string, string[]> = {
   charger: ['adapter', 'wall', 'gan', 'usb', 'type-c', 'fast', 'power', 'charging'],
   'type-c': ['usb-c', 'usb', 'cable', 'charger', 'lightning'],
@@ -28,8 +109,8 @@ const SYNONYMS: Record<string, string[]> = {
   solar: ['pv', 'panel', 'inverter', 'lifepo4', 'mppt', 'street', 'mc4'],
   panel: ['solar', 'pv', 'monocrystalline', 'polycrystalline', 'module'],
   inverter: ['hybrid', 'off-grid', 'sine', 'solar'],
-  battery: ['lithium', 'lifepo4', 'lead-acid', 'tubular', 'agm', 'storage', 'power bank'],
-  lithium: ['lifepo4', 'battery', 'lithium-ion', 'power bank'],
+  battery: ['lithium', 'lifepo4', 'lead-acid', 'tubular', 'agm', 'storage', 'power', 'bank'],
+  lithium: ['lifepo4', 'battery', 'lithium-ion', 'power', 'bank'],
   light: ['street', 'flood', 'led', 'solar'],
   cable: ['wire', 'copper', 'usb-c', 'lightning', 'pv', 'charging'],
 };
@@ -41,6 +122,19 @@ function tokenize(text: string): string[] {
     .split(/\s+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2);
+}
+
+function normalizeQuery(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasPhrase(normalizedText: string, phrases: string[]): string[] {
+  const padded = ` ${normalizedText} `;
+  return phrases.filter((phrase) => padded.includes(` ${phrase} `));
 }
 
 function expandTokens(tokens: string[]): string[] {
@@ -56,30 +150,97 @@ function expandTokens(tokens: string[]): string[] {
   return Array.from(expanded);
 }
 
+function detectQueryIntent(query: string) {
+  const normalized = normalizeQuery(query);
+  const rawTokens = tokenize(query);
+  const tokenSet = new Set(rawTokens);
+
+  const matchedAccessoryPhrases = hasPhrase(normalized, ACCESSORY_PHRASES);
+  const matchedAccessoryWords = rawTokens.filter((t) => ACCESSORY_SINGLE_KEYWORDS.has(t));
+  const hasExplicitAccessoryWord =
+    matchedAccessoryPhrases.length > 0 || matchedAccessoryWords.length > 0;
+
+  const matchedSmartphonePhrases = hasPhrase(normalized, SMARTPHONE_PHRASES);
+  const matchedSmartphoneWords = rawTokens.filter((t) => SMARTPHONE_SINGLE_KEYWORDS.has(t));
+  const hasStandalonePhoneWord = tokenSet.has('phone') || tokenSet.has('phones');
+
+  const hasSmartphoneSignal =
+    matchedSmartphonePhrases.length > 0 ||
+    matchedSmartphoneWords.length > 0 ||
+    (hasStandalonePhoneWord && !hasExplicitAccessoryWord);
+
+  return {
+    normalized,
+    rawTokens,
+    hasExplicitAccessoryWord,
+    hasSmartphoneSignal,
+    smartphoneMatches: Array.from(new Set([...matchedSmartphoneWords, ...matchedSmartphonePhrases])),
+  };
+}
+
+function isHsPrefixMatch(rawTokens: string[], hsDigits: string): string | null {
+  for (const tok of rawTokens) {
+    const cleanDigits = tok.replace(/\./g, '');
+    if (/^\d{4,}$/.test(cleanDigits) && hsDigits.startsWith(cleanDigits)) {
+      return tok;
+    }
+  }
+  return null;
+}
+
 function deterministicScore(
-  query: string,
   tariff: TariffRate,
+  intent: ReturnType<typeof detectQueryIntent>,
   preferredCategory?: TariffCategory,
 ): TariffSuggestion {
-  const rawTokens = tokenize(query);
+  const { normalized, rawTokens, hasExplicitAccessoryWord, hasSmartphoneSignal, smartphoneMatches } =
+    intent;
   const expandedTokens = expandTokens(rawTokens);
-  const haystack = `${tariff.description} ${tariff.hsCode} ${tariff.category.replace('_', ' ')}`.toLowerCase();
+  const haystackText = `${tariff.description} ${tariff.hsCode} ${tariff.category.replace(/_/g, ' ')}`;
+  const haystackTokens = new Set(tokenize(haystackText));
+  // Also include hyphen-stripped tokens for matching e.g. "usbc" <-> "usb-c"
+  for (const t of Array.from(haystackTokens)) {
+    haystackTokens.add(t.replace(/-/g, ''));
+  }
   const hsDigits = tariff.hsCode.replace(/\./g, '');
+  const hsPrefix = isHsPrefixMatch(rawTokens, hsDigits);
+
+  // Direct HS prefix lookup always wins regardless of category/intent.
+  if (hsPrefix) {
+    return {
+      ...tariff,
+      confidence: 95,
+      matchReason: `Matched HS prefix ${hsPrefix}`,
+    };
+  }
+
+  // Never match phone accessory items unless the query explicitly contains accessory words.
+  const isAccessoryItem = tariff.category === 'PHONE_ACCESSORIES';
+  if (isAccessoryItem && !hasExplicitAccessoryWord) {
+    return {
+      ...tariff,
+      confidence: 0,
+      matchReason: 'No accessory keywords in query',
+    };
+  }
+
+  // Strong smartphone / mobile handset alias match (when not asking for an accessory).
+  if (tariff.hsCode === SMARTPHONE_HS_CODE && hasSmartphoneSignal && !hasExplicitAccessoryWord) {
+    const uniqueHits = smartphoneMatches.length > 0 ? smartphoneMatches : ['phone'];
+    const confidence = Math.min(96, 82 + Math.min(uniqueHits.length, 3) * 5);
+    return {
+      ...tariff,
+      confidence,
+      matchReason: `Matched smartphone keyword: ${uniqueHits.slice(0, 3).join(', ')}`,
+    };
+  }
 
   let score = 0;
   const matchedTerms: string[] = [];
 
-  if (preferredCategory && tariff.category === preferredCategory) {
-    score += 18;
-  }
-
   for (const tok of rawTokens) {
-    if (hsDigits.startsWith(tok.replace(/\./g, '')) && tok.replace(/\./g, '').length >= 4) {
-      score += 85;
-      matchedTerms.push(`HS prefix ${tok}`);
-      continue;
-    }
-    if (haystack.includes(tok)) {
+    const clean = tok.replace(/-/g, '');
+    if (haystackTokens.has(tok) || haystackTokens.has(clean)) {
       score += 28;
       matchedTerms.push(tok);
     }
@@ -87,15 +248,21 @@ function deterministicScore(
 
   for (const tok of expandedTokens) {
     if (rawTokens.includes(tok)) continue;
-    if (haystack.includes(tok)) {
+    const clean = tok.replace(/-/g, '');
+    if (haystackTokens.has(tok) || haystackTokens.has(clean)) {
       score += 10;
       if (matchedTerms.length < 4) matchedTerms.push(tok);
     }
   }
 
   if (matchedTerms.length >= 2) score += 12;
-  if (query.trim().length > 0 && haystack.includes(query.trim().toLowerCase())) {
+  if (normalized.length >= 3 && ` ${normalizeQuery(tariff.description)} `.includes(` ${normalized} `)) {
     score += 35;
+  }
+
+  // Only give a small category nudge when at least one real keyword matched.
+  if (preferredCategory && tariff.category === preferredCategory && matchedTerms.length > 0) {
+    score += 10;
   }
 
   const confidence = Math.max(0, Math.min(98, Math.round(score)));
@@ -103,7 +270,7 @@ function deterministicScore(
   const matchReason =
     uniqueMatches.length > 0
       ? `Matched terms: ${uniqueMatches.join(', ')}`
-      : 'Category baseline suggestion — confirm HS code with clearing agent';
+      : 'No strong keyword match — confirm HS code with clearing agent';
 
   return {
     ...tariff,
@@ -121,18 +288,26 @@ interface GeminiRankItem {
 async function tryGeminiRanking(
   query: string,
   catalog: TariffRate[],
+  intent: ReturnType<typeof detectQueryIntent>,
   geminiApiKey?: string,
 ): Promise<GeminiRankItem[] | null> {
   const apiKey = geminiApiKey?.trim();
   if (!apiKey) return null;
 
-  const catalogLines = catalog
+  const eligibleCatalog =
+    intent.hasSmartphoneSignal && !intent.hasExplicitAccessoryWord
+      ? catalog.filter((t) => t.category !== 'PHONE_ACCESSORIES')
+      : catalog;
+
+  const catalogLines = eligibleCatalog
     .map((t) => `${t.hsCode} | ${t.category} | ${t.description}`)
     .join('\n');
 
   const prompt = [
     'You are an HS code classification helper for Nigeria China-to-Lagos imports.',
     'ONLY pick up to 3 hs_code values from the list below that best match the product description.',
+    'Do NOT match phone accessories (cases, covers, screen protectors, chargers, cables, earbuds) unless the description explicitly mentions an accessory word.',
+    'If no item matches strongly, return low confidence (< 50).',
     'Do NOT invent rates, taxes, or codes outside the list.',
     'Return ONLY a JSON array: [{"hs_code":"...","confidence":0-100,"reason":"short phrase"}]',
     '',
@@ -167,7 +342,7 @@ async function tryGeminiRanking(
     const parsed = JSON.parse(text) as unknown;
     if (!Array.isArray(parsed)) return null;
 
-    const validCodes = new Set(catalog.map((c) => c.hsCode));
+    const validCodes = new Set(eligibleCatalog.map((c) => c.hsCode));
     const filtered = parsed
       .filter(
         (item): item is GeminiRankItem =>
@@ -205,11 +380,13 @@ export async function suggestTariffs(params: {
       query,
       suggestions: top,
       needsAgentReview: true,
+      noExactMatch: true,
       rankingEngine: 'DETERMINISTIC',
     };
   }
 
-  const geminiItems = await tryGeminiRanking(trimmed, catalog, geminiApiKey);
+  const intent = detectQueryIntent(trimmed);
+  const geminiItems = await tryGeminiRanking(trimmed, catalog, intent, geminiApiKey);
   if (geminiItems) {
     const byCode = new Map(catalog.map((c) => [c.hsCode, c]));
     const suggestions: TariffSuggestion[] = geminiItems.map((item) => {
@@ -222,31 +399,47 @@ export async function suggestTariffs(params: {
     });
     const topConf = suggestions[0]?.confidence ?? 0;
     const secondConf = suggestions[1]?.confidence ?? 0;
+    const noExactMatch = topConf < 65;
+    const isSmartphoneSelected = suggestions[0]?.hsCode === SMARTPHONE_HS_CODE;
     const needsAgentReview =
-      topConf < 65 || (suggestions.length >= 2 && topConf - secondConf < 10 && topConf < 80);
+      noExactMatch ||
+      isSmartphoneSelected ||
+      (suggestions.length >= 2 && topConf - secondConf < 10 && topConf < 80);
 
     return {
       query,
       suggestions,
       needsAgentReview,
+      noExactMatch,
       rankingEngine: 'GEMINI_ASSIST',
     };
   }
 
-  const scored = catalog
-    .map((t) => deterministicScore(trimmed, t, category))
+  const candidateCatalog =
+    intent.hasSmartphoneSignal && !intent.hasExplicitAccessoryWord
+      ? catalog.filter((t) => t.category !== 'PHONE_ACCESSORIES')
+      : catalog;
+
+  const scored = candidateCatalog
+    .map((t) => deterministicScore(t, intent, category))
+    .filter((s) => s.confidence > 0)
     .sort((a, b) => b.confidence - a.confidence || a.hsCode.localeCompare(b.hsCode));
 
   const suggestions = scored.slice(0, 3);
   const topConf = suggestions[0]?.confidence ?? 0;
   const secondConf = suggestions[1]?.confidence ?? 0;
+  const noExactMatch = suggestions.length === 0 || topConf < 65;
+  const isSmartphoneSelected = suggestions[0]?.hsCode === SMARTPHONE_HS_CODE;
   const needsAgentReview =
-    topConf < 65 || (suggestions.length >= 2 && topConf - secondConf < 8 && topConf < 80);
+    noExactMatch ||
+    isSmartphoneSelected ||
+    (suggestions.length >= 2 && topConf - secondConf < 8 && topConf < 80);
 
   return {
     query,
     suggestions,
     needsAgentReview,
+    noExactMatch,
     rankingEngine: 'DETERMINISTIC',
   };
 }
