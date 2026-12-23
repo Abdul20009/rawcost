@@ -1,4 +1,9 @@
-import type { TariffCategory, TariffRate, TariffSuggestResponse, TariffSuggestion } from '../../src/lib/types.ts';
+import type {
+  TariffCategory,
+  TariffRate,
+  TariffSuggestResponse,
+  TariffSuggestion,
+} from '../../src/lib/types.ts';
 
 const SYNONYMS: Record<string, string[]> = {
   charger: ['adapter', 'wall', 'gan', 'usb', 'type-c', 'fast', 'power', 'charging'],
@@ -51,7 +56,11 @@ function expandTokens(tokens: string[]): string[] {
   return Array.from(expanded);
 }
 
-function deterministicScore(query: string, tariff: TariffRate, preferredCategory?: TariffCategory): TariffSuggestion {
+function deterministicScore(
+  query: string,
+  tariff: TariffRate,
+  preferredCategory?: TariffCategory,
+): TariffSuggestion {
   const rawTokens = tokenize(query);
   const expandedTokens = expandTokens(rawTokens);
   const haystack = `${tariff.description} ${tariff.hsCode} ${tariff.category.replace('_', ' ')}`.toLowerCase();
@@ -84,7 +93,6 @@ function deterministicScore(query: string, tariff: TariffRate, preferredCategory
     }
   }
 
-  // Slight specificity boost if multiple exact tokens match
   if (matchedTerms.length >= 2) score += 12;
   if (query.trim().length > 0 && haystack.includes(query.trim().toLowerCase())) {
     score += 35;
@@ -113,8 +121,9 @@ interface GeminiRankItem {
 async function tryGeminiRanking(
   query: string,
   catalog: TariffRate[],
+  geminiApiKey?: string,
 ): Promise<GeminiRankItem[] | null> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = geminiApiKey?.trim();
   if (!apiKey) return null;
 
   const catalogLines = catalog
@@ -180,8 +189,9 @@ export async function suggestTariffs(params: {
   query: string;
   category?: TariffCategory;
   catalog: TariffRate[];
+  geminiApiKey?: string;
 }): Promise<TariffSuggestResponse> {
-  const { query, category, catalog } = params;
+  const { query, category, catalog, geminiApiKey } = params;
   const trimmed = query.trim();
 
   if (trimmed.length === 0) {
@@ -199,13 +209,11 @@ export async function suggestTariffs(params: {
     };
   }
 
-  // Try bounded Gemini ranking first if GEMINI_API_KEY is configured
-  const geminiItems = await tryGeminiRanking(trimmed, catalog);
+  const geminiItems = await tryGeminiRanking(trimmed, catalog, geminiApiKey);
   if (geminiItems) {
     const byCode = new Map(catalog.map((c) => [c.hsCode, c]));
     const suggestions: TariffSuggestion[] = geminiItems.map((item) => {
       const dbRecord = byCode.get(item.hs_code)!;
-      // Duty rates, VAT flags, and permits always come strictly from PostgreSQL
       return {
         ...dbRecord,
         confidence: Math.max(0, Math.min(99, Math.round(item.confidence))),
@@ -214,7 +222,8 @@ export async function suggestTariffs(params: {
     });
     const topConf = suggestions[0]?.confidence ?? 0;
     const secondConf = suggestions[1]?.confidence ?? 0;
-    const needsAgentReview = topConf < 65 || (suggestions.length >= 2 && topConf - secondConf < 10 && topConf < 80);
+    const needsAgentReview =
+      topConf < 65 || (suggestions.length >= 2 && topConf - secondConf < 10 && topConf < 80);
 
     return {
       query,
@@ -224,7 +233,6 @@ export async function suggestTariffs(params: {
     };
   }
 
-  // Deterministic synonym & keyword ranking fallback
   const scored = catalog
     .map((t) => deterministicScore(trimmed, t, category))
     .sort((a, b) => b.confidence - a.confidence || a.hsCode.localeCompare(b.hsCode));
@@ -232,7 +240,8 @@ export async function suggestTariffs(params: {
   const suggestions = scored.slice(0, 3);
   const topConf = suggestions[0]?.confidence ?? 0;
   const secondConf = suggestions[1]?.confidence ?? 0;
-  const needsAgentReview = topConf < 65 || (suggestions.length >= 2 && topConf - secondConf < 8 && topConf < 80);
+  const needsAgentReview =
+    topConf < 65 || (suggestions.length >= 2 && topConf - secondConf < 8 && topConf < 80);
 
   return {
     query,

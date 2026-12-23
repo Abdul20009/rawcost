@@ -64,6 +64,25 @@ const closeOutGeminiSchema = z.object({
   confidence: z.number().min(0).max(100).optional().default(75),
 });
 
+function base64ToBytes(rawBase64: string): Uint8Array {
+  const cleaned = rawBase64.replace(/\s+/g, '');
+  let binary: string;
+  try {
+    binary = atob(cleaned);
+  } catch {
+    throw new InvalidDocumentUploadError('Uploaded file could not be decoded.');
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 function parseNumericToken(raw: string): number | null {
   const cleaned = raw.replace(/[\s,]/g, '');
   if (!cleaned) return null;
@@ -197,9 +216,9 @@ export function parseDocumentTextDeterministically(
       '(?:marine\\s+)?\\binsurance(?:\\s+(?:cost|charge|total))?',
     );
 
-    const hsMatch = textContent.match(
-      /\bhs(?:\s*code)?[^0-9]{0,12}(\d{4}\.\d{2}(?:\.\d{2}(?:\.\d{2})?)?)\b/i,
-    ) ?? textContent.match(/\b(\d{4}\.\d{2}\.\d{2}(?:\.\d{2})?)\b/);
+    const hsMatch =
+      textContent.match(/\bhs(?:\s*code)?[^0-9]{0,12}(\d{4}\.\d{2}(?:\.\d{2}(?:\.\d{2})?)?)\b/i) ??
+      textContent.match(/\b(\d{4}\.\d{2}\.\d{2}(?:\.\d{2})?)\b/);
     const hsCode = hsMatch ? hsMatch[1] : null;
 
     const qtyMatch = textContent.match(
@@ -267,13 +286,11 @@ export function parseDocumentTextDeterministically(
     };
   }
 
-  // CLOSE_OUT_BILL deterministic parsing
   const actualCustomsNgn = matchNgnLine(
     textContent,
     '(?:actual\\s+)?(?:customs(?:\\s+duty(?:\\s*(?:&|and)\\s*levies)?)?|import\\s+duty|assessment\\s+total)',
   );
 
-  // Prefer explicit combined port & trucking line; otherwise sum distinct sub-lines
   const combinedPortTrucking = matchNgnLine(
     textContent,
     '(?:actual\\s+)?(?:port[\\s,/&]+(?:terminal[\\s,/&]+)?trucking|total\\s+port\\s*(?:&|and)\\s*trucking|port\\s*(?:&|and)\\s*handling)',
@@ -299,9 +316,9 @@ export function parseDocumentTextDeterministically(
     '(?:actual\\s+)?(?:demurrage|storage(?:\\s+(?:charges?|fees?))?)',
   );
 
-  const daysMatch = textContent.match(
-    /(?:clearing\s+days|total\s+days|days\s+to\s+clear)[^0-9]{0,16}(\d{1,3})\b/i,
-  ) ?? textContent.match(/\b(\d{1,3})\s*(?:clearing\s+)?days\b/i);
+  const daysMatch =
+    textContent.match(/(?:clearing\s+days|total\s+days|days\s+to\s+clear)[^0-9]{0,16}(\d{1,3})\b/i) ??
+    textContent.match(/\b(\d{1,3})\s*(?:clearing\s+)?days\b/i);
   const actualClearingDays = daysMatch ? Number(daysMatch[1]) : null;
 
   const foundCount = [
@@ -366,13 +383,15 @@ async function tryGeminiExtraction(params: {
   mode: DocumentExtractMode;
   mimeType: string;
   base64Data: string;
+  decodedText?: string;
+  geminiApiKey?: string;
   expectedShipment?: ExpectedShipmentValues;
 }): Promise<{
   confidence: number;
   shipmentDocFields?: ExtractedShipmentDocFields;
   closeOutBillFields?: ExtractedCloseOutBillFields;
 } | null> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = params.geminiApiKey?.trim();
   if (!apiKey) return null;
 
   const isText = params.mimeType === 'text/plain' || params.mimeType === 'text/csv';
@@ -381,7 +400,7 @@ async function tryGeminiExtraction(params: {
   const parts = isText
     ? [
         { text: prompt },
-        { text: `Document text:\n${Buffer.from(params.base64Data, 'base64').toString('utf8').slice(0, 20000)}` },
+        { text: `Document text:\n${(params.decodedText ?? '').slice(0, 20000)}` },
       ]
     : [
         { text: prompt },
@@ -469,9 +488,10 @@ export async function extractDocumentFields(params: {
   fileName: string;
   mimeType: string;
   base64Data: string;
+  geminiApiKey?: string;
   expectedShipment?: ExpectedShipmentValues;
 }): Promise<DocumentExtractResponse> {
-  const normalizedMime = params.mimeType.trim().toLowerCase();
+  const normalizedMime = params.mimeType.split(';')[0].trim().toLowerCase();
   if (!ALLOWED_EXTRACT_MIME_TYPES.has(normalizedMime)) {
     throw new InvalidDocumentUploadError(
       `Unsupported file type "${params.mimeType}". Allowed: PNG, JPEG, WEBP, PDF, TXT, CSV.`,
@@ -486,22 +506,27 @@ export async function extractDocumentFields(params: {
     throw new InvalidDocumentUploadError('Uploaded file content is empty.');
   }
 
-  const decodedBuffer = Buffer.from(rawBase64, 'base64');
-  if (decodedBuffer.length === 0) {
+  const decodedBytes = base64ToBytes(rawBase64);
+  if (decodedBytes.byteLength === 0) {
     throw new InvalidDocumentUploadError('Uploaded file could not be decoded.');
   }
-  if (decodedBuffer.length > MAX_EXTRACT_BYTES) {
+  if (decodedBytes.byteLength > MAX_EXTRACT_BYTES) {
     throw new InvalidDocumentUploadError(
-      `File exceeds the 6 MB upload limit (${(decodedBuffer.length / (1024 * 1024)).toFixed(1)} MB received).`,
+      `File exceeds the 6 MB upload limit (${(decodedBytes.byteLength / (1024 * 1024)).toFixed(1)} MB received).`,
     );
   }
 
-  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const isText = normalizedMime === 'text/plain' || normalizedMime === 'text/csv';
+  const decodedText = isText ? decodeUtf8(decodedBytes) : undefined;
+  const hasGeminiKey = Boolean(params.geminiApiKey?.trim());
+
   if (hasGeminiKey) {
     const geminiResult = await tryGeminiExtraction({
       mode: params.mode,
       mimeType: normalizedMime,
-      base64Data: rawBase64,
+      base64Data: rawBase64.replace(/\s+/g, ''),
+      decodedText,
+      geminiApiKey: params.geminiApiKey,
       expectedShipment: params.expectedShipment,
     });
     if (geminiResult) {
@@ -517,15 +542,14 @@ export async function extractDocumentFields(params: {
     }
   }
 
-  if (normalizedMime === 'text/plain' || normalizedMime === 'text/csv') {
-    const textContent = decodedBuffer.toString('utf8');
+  if (isText) {
     const parsed = parseDocumentTextDeterministically(
       params.mode,
-      textContent,
+      decodedText ?? '',
       params.expectedShipment,
     );
     const warnings = hasGeminiKey
-      ? ['Gemini extraction unavailable; used offline deterministic text parser.', ...parsed.warnings]
+      ? ['Automated reading was unavailable; used basic text parser instead.', ...parsed.warnings]
       : parsed.warnings;
 
     return {
@@ -540,8 +564,8 @@ export async function extractDocumentFields(params: {
   }
 
   const binaryWarning = hasGeminiKey
-    ? 'Gemini extraction failed for this binary document. Please enter fields manually or upload a .txt/.csv export.'
-    : 'GEMINI_API_KEY is not configured for binary PDF/image OCR. Configure GEMINI_API_KEY for automated OCR, upload a .txt/.csv export for offline parsing, or enter values manually.';
+    ? 'Could not read this PDF or image automatically. Please enter the numbers manually or upload a .txt/.csv file.'
+    : 'Automated PDF/image reading requires GEMINI_API_KEY to be configured. Upload a .txt/.csv file or enter the numbers manually.';
 
   if (params.mode === 'SHIPMENT_DOC') {
     return {

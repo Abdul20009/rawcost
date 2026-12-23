@@ -13,7 +13,8 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["node"]
+    "types": ["@cloudflare/workers-types"]
   },
-  "include": ["server", "src/lib/types.ts", "src/lib/calculator.ts", "src/lib/format.ts"]
+  "include": ["server", "src/lib/types.ts", "src/lib/calculator.ts", "src/lib/format.ts"],
+  "exclude": ["server/**/*.test.ts"]
 }

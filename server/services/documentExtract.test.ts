@@ -1,10 +1,19 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   detectShipmentDocMismatches,
   extractDocumentFields,
   InvalidDocumentUploadError,
   parseDocumentTextDeterministically,
 } from './documentExtract.ts';
+
+function toBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
 
 describe('detectShipmentDocMismatches', () => {
   const expected = {
@@ -19,8 +28,8 @@ describe('detectShipmentDocMismatches', () => {
     const mismatches = detectShipmentDocMismatches(
       {
         hsCode: '8504.40.90.00',
-        fobUsd: 10050, // 0.5% within 1% tolerance
-        freightUsd: 1770, // within $25 & 5%
+        fobUsd: 10050,
+        freightUsd: 1770,
         insuranceUsd: 250,
         quantity: 1000,
       },
@@ -103,22 +112,12 @@ describe('parseDocumentTextDeterministically', () => {
 });
 
 describe('extractDocumentFields', () => {
-  const originalKey = process.env.GEMINI_API_KEY;
-
-  afterEach(() => {
-    if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
-    else process.env.GEMINI_API_KEY = originalKey;
-  });
-
-  it('returns clear warning for binary PDF when GEMINI_API_KEY is unset', async () => {
-    delete process.env.GEMINI_API_KEY;
-    const fakePdfBase64 = Buffer.from('%PDF-1.4 fake content').toString('base64');
-
+  it('returns clear warning for binary PDF when geminiApiKey is unset', async () => {
     const result = await extractDocumentFields({
       mode: 'CLOSE_OUT_BILL',
       fileName: 'bill.pdf',
       mimeType: 'application/pdf',
-      base64Data: fakePdfBase64,
+      base64Data: toBase64('%PDF-1.4 fake content'),
     });
 
     expect(result.engine).toBe('DETERMINISTIC_PARSER');
@@ -133,7 +132,7 @@ describe('extractDocumentFields', () => {
         mode: 'SHIPMENT_DOC',
         fileName: 'script.exe',
         mimeType: 'application/octet-stream',
-        base64Data: Buffer.from('abc').toString('base64'),
+        base64Data: toBase64('abc'),
       }),
     ).rejects.toBeInstanceOf(InvalidDocumentUploadError);
   });

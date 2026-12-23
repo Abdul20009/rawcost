@@ -1,14 +1,17 @@
-import { inArray } from 'drizzle-orm';
 import { formatNgn, PORT_LABELS } from '../../src/lib/format.ts';
 import type {
   AlertChannel,
   AlertLog,
+  DealCalculationResult,
   PortName,
   ShipmentDocument,
   ShipmentStatus,
 } from '../../src/lib/types.ts';
-import { db } from '../db/index.ts';
-import { alertLogs, shipmentDocuments, shipments } from '../db/schema.ts';
+
+interface WebhookConfig {
+  WHATSAPP_WEBHOOK_URL?: string;
+  EMAIL_WEBHOOK_URL?: string;
+}
 
 interface QueueAlertParams {
   shipmentId: string;
@@ -19,7 +22,42 @@ interface QueueAlertParams {
   message: string;
 }
 
+interface AlertLogRow {
+  id: number;
+  shipment_id: string;
+  channel: string;
+  recipient: string;
+  alert_type: string;
+  message: string;
+  status: string;
+  created_at: string;
+}
+
+interface ActiveShipmentRow {
+  id: string;
+  title: string;
+  status: string;
+  port_name: string;
+  arrival_date: string | null;
+  free_days: number;
+  whatsapp_phone: string | null;
+  contact_email: string | null;
+  scenarios_json: string;
+}
+
+interface DocStatusRow {
+  shipment_id: string;
+  doc_type: string;
+  status: string;
+}
+
 const DAY_MS = 86_400_000;
+
+function toIsoTimestamp(value: string): string {
+  if (!value) return new Date().toISOString();
+  if (value.includes('T')) return value.endsWith('Z') ? value : `${value}Z`;
+  return `${value.replace(' ', 'T')}Z`;
+}
 
 export function hasAlertRecipient(
   whatsappPhone: string | null | undefined,
@@ -40,7 +78,11 @@ function diffDaysFromUtcDate(dateStr: string | null | undefined, now: Date): num
   return Math.floor((todayUtc - target.getTime()) / DAY_MS);
 }
 
-export async function dispatchAlert(params: QueueAlertParams): Promise<AlertLog> {
+export async function dispatchAlert(
+  db: D1Database,
+  webhookEnv: WebhookConfig,
+  params: QueueAlertParams,
+): Promise<AlertLog> {
   const { shipmentId, whatsappPhone, contactEmail, alertType, message, shipmentTitle } = params;
 
   if (!hasAlertRecipient(whatsappPhone, contactEmail)) {
@@ -54,8 +96,8 @@ export async function dispatchAlert(params: QueueAlertParams): Promise<AlertLog>
   let status: 'QUEUED' | 'SENT' | 'FAILED' = 'QUEUED';
   const webhookUrl =
     channel === 'WHATSAPP'
-      ? process.env.WHATSAPP_WEBHOOK_URL?.trim()
-      : process.env.EMAIL_WEBHOOK_URL?.trim();
+      ? webhookEnv.WHATSAPP_WEBHOOK_URL?.trim()
+      : webhookEnv.EMAIL_WEBHOOK_URL?.trim();
 
   if (webhookUrl) {
     try {
@@ -79,27 +121,28 @@ export async function dispatchAlert(params: QueueAlertParams): Promise<AlertLog>
     }
   }
 
-  const [created] = await db
-    .insert(alertLogs)
-    .values({
-      shipmentId,
-      channel,
-      recipient,
-      alertType,
-      message,
-      status,
-    })
-    .returning();
+  const created = await db
+    .prepare(
+      `INSERT INTO alert_logs (shipment_id, channel, recipient, alert_type, message, status)
+       VALUES (?, ?, ?, ?, ?, ?)
+       RETURNING id, shipment_id, channel, recipient, alert_type, message, status, created_at`,
+    )
+    .bind(shipmentId, channel, recipient, alertType, message, status)
+    .first<AlertLogRow>();
+
+  if (!created) {
+    throw new Error('Failed to insert alert log.');
+  }
 
   return {
     id: created.id,
-    shipmentId: created.shipmentId,
+    shipmentId: created.shipment_id,
     channel: created.channel as AlertChannel,
     recipient: created.recipient,
-    alertType: created.alertType,
+    alertType: created.alert_type,
     message: created.message,
     status: created.status as 'QUEUED' | 'SENT' | 'FAILED',
-    createdAt: created.createdAt.toISOString(),
+    createdAt: toIsoTimestamp(created.created_at),
   };
 }
 
@@ -231,56 +274,92 @@ export function evaluateAutomatedAlertCandidate(
   };
 }
 
-export async function runAutomatedAlertSweep(now: Date = new Date()): Promise<{
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+export async function runAutomatedAlertSweep(
+  db: D1Database,
+  webhookEnv: WebhookConfig,
+  now: Date = new Date(),
+): Promise<{
   checked: number;
   alertsQueued: number;
   alerts: AlertLog[];
 }> {
-  const activeShipments = await db
-    .select()
-    .from(shipments)
-    .where(inArray(shipments.status, ['IN_TRANSIT', 'AT_PORT']));
+  const activeRes = await db
+    .prepare(
+      `SELECT id, title, status, port_name, arrival_date, free_days, whatsapp_phone, contact_email, scenarios_json
+       FROM shipments
+       WHERE status IN ('IN_TRANSIT', 'AT_PORT')`,
+    )
+    .all<ActiveShipmentRow>();
 
+  const activeShipments = activeRes.results ?? [];
   if (activeShipments.length === 0) {
     return { checked: 0, alertsQueued: 0, alerts: [] };
   }
 
-  const ids = activeShipments.map((s) => s.id);
-  const [docRows, alertRows] = await Promise.all([
-    db.select().from(shipmentDocuments).where(inArray(shipmentDocuments.shipmentId, ids)),
-    db.select().from(alertLogs).where(inArray(alertLogs.shipmentId, ids)),
-  ]);
-
   const docsByShipment = new Map<string, Pick<ShipmentDocument, 'docType' | 'status'>[]>();
-  for (const doc of docRows) {
-    const list = docsByShipment.get(doc.shipmentId) ?? [];
-    list.push({
-      docType: doc.docType as ShipmentDocument['docType'],
-      status: doc.status as ShipmentDocument['status'],
-    });
-    docsByShipment.set(doc.shipmentId, list);
-  }
+  const alertsByShipment = new Map<string, Array<{ alertType: string; createdAt: string }>>();
 
-  const alertsByShipment = new Map<string, Array<{ alertType: string; createdAt: Date }>>();
-  for (const row of alertRows) {
-    const list = alertsByShipment.get(row.shipmentId) ?? [];
-    list.push({ alertType: row.alertType, createdAt: row.createdAt });
-    alertsByShipment.set(row.shipmentId, list);
+  for (const idBatch of chunk(
+    activeShipments.map((s) => s.id),
+    50,
+  )) {
+    const placeholders = idBatch.map(() => '?').join(',');
+    const [docRes, alertRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT shipment_id, doc_type, status FROM shipment_documents WHERE shipment_id IN (${placeholders})`,
+        )
+        .bind(...idBatch)
+        .all<DocStatusRow>(),
+      db
+        .prepare(
+          `SELECT shipment_id, alert_type, created_at FROM alert_logs WHERE shipment_id IN (${placeholders})`,
+        )
+        .bind(...idBatch)
+        .all<{ shipment_id: string; alert_type: string; created_at: string }>(),
+    ]);
+
+    for (const doc of docRes.results ?? []) {
+      const list = docsByShipment.get(doc.shipment_id) ?? [];
+      list.push({
+        docType: doc.doc_type as ShipmentDocument['docType'],
+        status: doc.status as ShipmentDocument['status'],
+      });
+      docsByShipment.set(doc.shipment_id, list);
+    }
+
+    for (const row of alertRes.results ?? []) {
+      const list = alertsByShipment.get(row.shipment_id) ?? [];
+      list.push({
+        alertType: row.alert_type,
+        createdAt: toIsoTimestamp(row.created_at),
+      });
+      alertsByShipment.set(row.shipment_id, list);
+    }
   }
 
   const queued: AlertLog[] = [];
   for (const shipment of activeShipments) {
+    const calc = JSON.parse(shipment.scenarios_json) as DealCalculationResult;
     const candidate = evaluateAutomatedAlertCandidate(
       {
         shipmentId: shipment.id,
         title: shipment.title,
         status: shipment.status as ShipmentStatus,
-        portName: shipment.portName as PortName,
-        arrivalDate: shipment.arrivalDate,
-        freeDays: shipment.freeDays,
-        dailyDemurrageNgn: shipment.scenariosJson.scenarios.normal.dailyDemurrageNgn,
-        whatsappPhone: shipment.whatsappPhone,
-        contactEmail: shipment.contactEmail,
+        portName: shipment.port_name as PortName,
+        arrivalDate: shipment.arrival_date,
+        freeDays: shipment.free_days,
+        dailyDemurrageNgn: calc.scenarios.normal.dailyDemurrageNgn,
+        whatsappPhone: shipment.whatsapp_phone,
+        contactEmail: shipment.contact_email,
         documents: docsByShipment.get(shipment.id) ?? [],
         recentAlerts: alertsByShipment.get(shipment.id) ?? [],
       },
@@ -289,11 +368,11 @@ export async function runAutomatedAlertSweep(now: Date = new Date()): Promise<{
 
     if (!candidate) continue;
 
-    const created = await dispatchAlert({
+    const created = await dispatchAlert(db, webhookEnv, {
       shipmentId: shipment.id,
       shipmentTitle: shipment.title,
-      whatsappPhone: shipment.whatsappPhone,
-      contactEmail: shipment.contactEmail,
+      whatsappPhone: shipment.whatsapp_phone,
+      contactEmail: shipment.contact_email,
       alertType: candidate.alertType,
       message: candidate.message,
     });
@@ -305,26 +384,4 @@ export async function runAutomatedAlertSweep(now: Date = new Date()): Promise<{
     alertsQueued: queued.length,
     alerts: queued,
   };
-}
-
-export function startAlertScheduler(intervalMs?: number): NodeJS.Timeout | null {
-  const envVal = process.env.ALERT_SWEEP_INTERVAL_MS?.trim();
-  const resolved =
-    intervalMs !== undefined
-      ? intervalMs
-      : envVal !== undefined && envVal !== ''
-        ? Number(envVal)
-        : 3_600_000;
-
-  if (!Number.isFinite(resolved) || resolved <= 0) {
-    return null;
-  }
-
-  const timer = setInterval(() => {
-    void runAutomatedAlertSweep().catch((err) => {
-      console.error('Automated alert sweep failed:', err);
-    });
-  }, resolved);
-  timer.unref();
-  return timer;
 }
