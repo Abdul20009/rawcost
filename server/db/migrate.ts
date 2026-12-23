@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { pool } from './index.ts';
+import { closeDb, dbTargetLabel, execSql } from './index.ts';
 
 const MIGRATION_SQL = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -104,8 +104,8 @@ CREATE TABLE IF NOT EXISTS alert_logs (
 `;
 
 async function migrate() {
-  console.log('Running idempotent PostgreSQL schema migration...');
-  await pool.query(MIGRATION_SQL);
+  console.log(`Running idempotent PostgreSQL schema migration (${dbTargetLabel})...`);
+  await execSql(MIGRATION_SQL);
   console.log('Migration completed successfully.');
 }
 
@@ -115,5 +115,5 @@ migrate()
     process.exitCode = 1;
   })
   .finally(async () => {
-    await pool.end();
+    await closeDb();
   });
