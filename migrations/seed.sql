@@ -1,7 +1,8 @@
 -- Idempotent starter seed data for RawCost (Cloudflare D1 / SQLite)
 
--- 30 ECOWAS CET starter HS codes (10 PHONE_ACCESSORIES, 10 COMPUTER_PARTS, 10 SOLAR)
+-- ECOWAS CET starter HS codes (1 MOBILE_DEVICES, 10 PHONE_ACCESSORIES, 10 COMPUTER_PARTS, 10 SOLAR)
 INSERT INTO tariff_rates (hs_code, description, category, duty_rate, is_vat_exempt, requires_permit, source, effective_date) VALUES
+  ('8517.13.00.00', 'Smartphones & Mobile Handsets (iPhone, Samsung, Android, etc.)', 'MOBILE_DEVICES', 0.1000, 0, 'NCC Type Approval, IMEI Registration & SONCAP', 'ECOWAS CET / Nigeria 2026 FPM (Indicative 5%–20% — confirm with agent)', '2026-01-01'),
   ('8504.40.90.00', 'USB-C & GaN Fast Wall Chargers / Power Adapters (Phone)', 'PHONE_ACCESSORIES', 0.1000, 0, 'SONCAP', 'ECOWAS CET / Nigeria 2026 FPM', '2026-01-01'),
   ('8507.60.10.00', 'Portable Power Banks (Lithium-ion Battery Packs)', 'PHONE_ACCESSORIES', 0.1000, 0, 'SONCAP', 'ECOWAS CET / Nigeria 2026 FPM', '2026-01-01'),
   ('8544.42.00.00', 'USB-C / Lightning Data & Charging Cables (with connectors)', 'PHONE_ACCESSORIES', 0.1500, 0, 'SONCAP', 'ECOWAS CET / Nigeria 2026 FPM', '2026-01-01'),
@@ -52,7 +53,7 @@ INSERT INTO exchange_rates (rate_type, rate, source, effective_date)
 SELECT 'PARALLEL_NGN', 1635.00, 'Lagos Parallel Market Benchmark', '2026-12-22'
 WHERE NOT EXISTS (SELECT 1 FROM exchange_rates WHERE rate_type = 'PARALLEL_NGN');
 
--- 9 Lagos port charge benchmarks
+-- Lagos port & air cargo charge benchmarks
 INSERT INTO port_charge_benchmarks (port_name, shipment_mode, port_and_trucking_ngn, daily_demurrage_ngn, free_days_default, source, effective_date) VALUES
   ('APAPA', 'FCL_20FT', 1150000.00, 68000.00, 5, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01'),
   ('APAPA', 'FCL_40FT', 1850000.00, 125000.00, 5, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01'),
@@ -62,7 +63,8 @@ INSERT INTO port_charge_benchmarks (port_name, shipment_mode, port_and_trucking_
   ('TINCAN', 'LCL', 390000.00, 20000.00, 5, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01'),
   ('LEKKI', 'FCL_20FT', 1280000.00, 58000.00, 7, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01'),
   ('LEKKI', 'FCL_40FT', 1980000.00, 108000.00, 7, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01'),
-  ('LEKKI', 'LCL', 460000.00, 19000.00, 7, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01')
+  ('LEKKI', 'LCL', 460000.00, 19000.00, 7, 'Lagos Clearing Benchmark Q4 2026', '2026-12-01'),
+  ('MMIA_AIR', 'AIR_CARGO', 350000.00, 15000.00, 3, 'MMIA Air Cargo Editable Estimate Q4 2026', '2026-12-01')
 ON CONFLICT(port_name, shipment_mode) DO UPDATE SET
   port_and_trucking_ngn = excluded.port_and_trucking_ngn,
   daily_demurrage_ngn = excluded.daily_demurrage_ngn,
