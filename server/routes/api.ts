@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { desc, eq, and } from 'drizzle-orm';
+import { desc, eq, and, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   buildDefaultScenarios,
@@ -35,7 +35,16 @@ import {
   tariffRates,
 } from '../db/schema.ts';
 import { suggestTariffs } from '../services/tariffSuggest.ts';
-import { buildShipmentDeskAlertMessage, dispatchAlert } from '../services/whatsappQueue.ts';
+import {
+  extractDocumentFields,
+  InvalidDocumentUploadError,
+} from '../services/documentExtract.ts';
+import {
+  buildShipmentDeskAlertMessage,
+  dispatchAlert,
+  hasAlertRecipient,
+  runAutomatedAlertSweep,
+} from '../services/whatsappQueue.ts';
 
 export const apiRouter = Router();
 
@@ -142,78 +151,102 @@ async function getLatestRatesAndBenchmarks() {
   };
 }
 
+async function hydrateShipments(rows: Array<typeof shipments.$inferSelect>): Promise<Shipment[]> {
+  if (rows.length === 0) return [];
+
+  const shipmentIds = rows.map((r) => r.id);
+  const hsCodes = Array.from(new Set(rows.map((r) => r.hsCode)));
+
+  const [tariffRows, docRows, actualRows, alertRows] = await Promise.all([
+    db.select().from(tariffRates).where(inArray(tariffRates.hsCode, hsCodes)),
+    db.select().from(shipmentDocuments).where(inArray(shipmentDocuments.shipmentId, shipmentIds)),
+    db.select().from(actualCosts).where(inArray(actualCosts.shipmentId, shipmentIds)),
+    db
+      .select()
+      .from(alertLogs)
+      .where(inArray(alertLogs.shipmentId, shipmentIds))
+      .orderBy(desc(alertLogs.createdAt), desc(alertLogs.id)),
+  ]);
+
+  const tariffByHs = new Map(tariffRows.map((t) => [t.hsCode, t]));
+  const docsByShipment = new Map<string, Array<typeof shipmentDocuments.$inferSelect>>();
+  for (const doc of docRows) {
+    const list = docsByShipment.get(doc.shipmentId) ?? [];
+    list.push(doc);
+    docsByShipment.set(doc.shipmentId, list);
+  }
+  const actualByShipment = new Map(actualRows.map((a) => [a.shipmentId, a]));
+  const alertsByShipment = new Map<string, Array<typeof alertLogs.$inferSelect>>();
+  for (const alert of alertRows) {
+    const list = alertsByShipment.get(alert.shipmentId) ?? [];
+    list.push(alert);
+    alertsByShipment.set(alert.shipmentId, list);
+  }
+
+  return rows.map((row) => {
+    const tariffRow = tariffByHs.get(row.hsCode);
+    const shipmentDocRows = docsByShipment.get(row.id) ?? [];
+    const actualRow = actualByShipment.get(row.id);
+    const shipmentAlertRows = alertsByShipment.get(row.id) ?? [];
+
+    const mappedActual = actualRow ? mapActual(actualRow) : null;
+    const varianceReport = mappedActual
+      ? calculateVarianceReport({
+          shipmentId: row.id,
+          quantity: row.quantity,
+          normalScenario: row.scenariosJson.scenarios.normal,
+          actualCustomsNgn: mappedActual.actualCustomsNgn,
+          actualPortTruckingNgn: mappedActual.actualPortTruckingNgn,
+          actualDemurrageNgn: mappedActual.actualDemurrageNgn,
+        })
+      : null;
+
+    return {
+      id: row.id,
+      title: row.title,
+      hsCode: row.hsCode,
+      agentVerifiedHs: row.agentVerifiedHs,
+      needsAgentReview: row.needsAgentReview,
+      quantity: row.quantity,
+      sellingPriceNgn: Number(row.sellingPriceNgn),
+      fobUsd: Number(row.fobUsd),
+      freightUsd: Number(row.freightUsd),
+      insuranceUsd: Number(row.insuranceUsd),
+      paidUsd: Number(row.paidUsd),
+      paidFxRate: row.paidFxRate !== null ? Number(row.paidFxRate) : null,
+      customsFxRate: Number(row.customsFxRate),
+      fobLevyType: row.fobLevyType as FobLevyType,
+      targetMarginPct: Number(row.targetMarginPct),
+      portName: row.portName as PortName,
+      shipmentMode: row.shipmentMode as ShipmentMode,
+      status: row.status as ShipmentStatus,
+      arrivalDate: row.arrivalDate,
+      freeDays: row.freeDays,
+      clientName: row.clientName,
+      clientPhone: row.clientPhone,
+      whatsappPhone: row.whatsappPhone,
+      contactEmail: row.contactEmail,
+      agentNotes: row.agentNotes,
+      scenariosJson: row.scenariosJson,
+      createdAt: row.createdAt.toISOString(),
+      tariff: tariffRow ? mapTariff(tariffRow) : undefined,
+      documents: shipmentDocRows
+        .sort(
+          (a, b) =>
+            REQUIRED_DOCS.indexOf(a.docType as DocumentType) -
+            REQUIRED_DOCS.indexOf(b.docType as DocumentType),
+        )
+        .map(mapDocument),
+      actualCost: mappedActual,
+      alerts: shipmentAlertRows.map(mapAlert),
+      varianceReport,
+    };
+  });
+}
+
 async function hydrateShipment(row: typeof shipments.$inferSelect): Promise<Shipment> {
-  const [tariffRow] = await db
-    .select()
-    .from(tariffRates)
-    .where(eq(tariffRates.hsCode, row.hsCode))
-    .limit(1);
-
-  const docRows = await db
-    .select()
-    .from(shipmentDocuments)
-    .where(eq(shipmentDocuments.shipmentId, row.id));
-
-  const [actualRow] = await db
-    .select()
-    .from(actualCosts)
-    .where(eq(actualCosts.shipmentId, row.id))
-    .limit(1);
-
-  const alertRows = await db
-    .select()
-    .from(alertLogs)
-    .where(eq(alertLogs.shipmentId, row.id))
-    .orderBy(desc(alertLogs.createdAt), desc(alertLogs.id));
-
-  const mappedActual = actualRow ? mapActual(actualRow) : null;
-  const varianceReport = mappedActual
-    ? calculateVarianceReport({
-        shipmentId: row.id,
-        quantity: row.quantity,
-        normalScenario: row.scenariosJson.scenarios.normal,
-        actualCustomsNgn: mappedActual.actualCustomsNgn,
-        actualPortTruckingNgn: mappedActual.actualPortTruckingNgn,
-        actualDemurrageNgn: mappedActual.actualDemurrageNgn,
-      })
-    : null;
-
-  return {
-    id: row.id,
-    title: row.title,
-    hsCode: row.hsCode,
-    agentVerifiedHs: row.agentVerifiedHs,
-    needsAgentReview: row.needsAgentReview,
-    quantity: row.quantity,
-    sellingPriceNgn: Number(row.sellingPriceNgn),
-    fobUsd: Number(row.fobUsd),
-    freightUsd: Number(row.freightUsd),
-    insuranceUsd: Number(row.insuranceUsd),
-    paidUsd: Number(row.paidUsd),
-    paidFxRate: row.paidFxRate !== null ? Number(row.paidFxRate) : null,
-    customsFxRate: Number(row.customsFxRate),
-    fobLevyType: row.fobLevyType as FobLevyType,
-    targetMarginPct: Number(row.targetMarginPct),
-    portName: row.portName as PortName,
-    shipmentMode: row.shipmentMode as ShipmentMode,
-    status: row.status as ShipmentStatus,
-    arrivalDate: row.arrivalDate,
-    freeDays: row.freeDays,
-    clientName: row.clientName,
-    clientPhone: row.clientPhone,
-    whatsappPhone: row.whatsappPhone,
-    contactEmail: row.contactEmail,
-    agentNotes: row.agentNotes,
-    scenariosJson: row.scenariosJson,
-    createdAt: row.createdAt.toISOString(),
-    tariff: tariffRow ? mapTariff(tariffRow) : undefined,
-    documents: docRows
-      .sort((a, b) => REQUIRED_DOCS.indexOf(a.docType as DocumentType) - REQUIRED_DOCS.indexOf(b.docType as DocumentType))
-      .map(mapDocument),
-    actualCost: mappedActual,
-    alerts: alertRows.map(mapAlert),
-    varianceReport,
-  };
+  const [hydrated] = await hydrateShipments([row]);
+  return hydrated;
 }
 
 function getScenarioInputsFromShipment(row: typeof shipments.$inferSelect): {
@@ -300,12 +333,18 @@ apiRouter.get('/health', (_req, res) => {
 // Latest Exchange Rates & Lagos Port Benchmarks
 apiRouter.get('/rates/latest', async (_req, res) => {
   try {
-    const data = await getLatestRatesAndBenchmarks();
+    const [data, calibrationStats] = await Promise.all([
+      getLatestRatesAndBenchmarks(),
+      computeCalibrationStats(),
+    ]);
     if (!data.cbnCustoms || !data.parallelNgn) {
       res.status(503).json({ error: 'Exchange rates are not seeded yet.' });
       return;
     }
-    res.json(data);
+    res.json({
+      ...data,
+      calibrationByPort: calibrationStats.byPort,
+    });
   } catch (err) {
     console.error('Error fetching rates:', err);
     res.status(500).json({ error: 'Failed to load exchange rates and benchmarks.' });
@@ -371,6 +410,7 @@ const dealCheckSchema = z.object({
   portName: z.enum(['APAPA', 'TINCAN', 'LEKKI']),
   shipmentMode: z.enum(['FCL_20FT', 'FCL_40FT', 'LCL']),
   parallelFxRate: z.number().positive().optional(),
+  applyCalibration: z.boolean().optional().default(false),
   clientName: z.string().max(150).optional().nullable(),
   clientPhone: z.string().max(40).optional().nullable(),
   whatsappPhone: z.string().max(40).optional().nullable(),
@@ -429,6 +469,23 @@ apiRouter.post('/deal-check', async (req, res) => {
       dailyDemurrageNgn: Number(benchmarkRow.dailyDemurrageNgn),
     });
 
+    let portSource = benchmarkRow.source;
+    if (input.applyCalibration) {
+      const calibration = await computeCalibrationStats();
+      const stat = calibration.byPort.find((c) => c.portName === input.portName);
+      if (stat && stat.sampleCount >= 1) {
+        const clampedPortErrPct = Math.max(-30, Math.min(50, stat.avgPortTruckingVariancePct));
+        const clampedCustomsErrPct = Math.max(0, Math.min(30, stat.avgCustomsVariancePct));
+        scenarioInputs.normal.portAndTruckingNgn = Math.round(
+          scenarioInputs.normal.portAndTruckingNgn * (1 + clampedPortErrPct / 100),
+        );
+        scenarioInputs.normal.valuationUplift = Number(
+          (1 + clampedCustomsErrPct / 100).toFixed(4),
+        );
+        portSource = `${benchmarkRow.source} (Calibrated from ${stat.sampleCount} close-out${stat.sampleCount === 1 ? '' : 's'})`;
+      }
+    }
+
     const calculation = calculateDealCheck(
       {
         quantity: input.quantity,
@@ -450,7 +507,7 @@ apiRouter.post('/deal-check', async (req, res) => {
           cbnEffectiveDate: rates.cbnCustoms.effectiveDate,
           parallelSource: rates.parallelNgn.source,
           parallelEffectiveDate: rates.parallelNgn.effectiveDate,
-          portSource: benchmarkRow.source,
+          portSource,
           portEffectiveDate: benchmarkRow.effectiveDate,
         },
       },
@@ -507,7 +564,7 @@ apiRouter.get('/shipments', async (req, res) => {
           .orderBy(desc(shipments.createdAt))
       : await db.select().from(shipments).orderBy(desc(shipments.createdAt));
 
-    const hydrated = await Promise.all(rows.map(hydrateShipment));
+    const hydrated = await hydrateShipments(rows);
     res.json({ shipments: hydrated });
   } catch (err) {
     console.error('Error listing shipments:', err);
@@ -761,7 +818,7 @@ apiRouter.patch('/shipments/:id/documents/:docId', async (req, res) => {
         .from(shipments)
         .where(eq(shipments.id, req.params.id))
         .limit(1);
-      if (shipmentRow) {
+      if (shipmentRow && hasAlertRecipient(shipmentRow.whatsappPhone, shipmentRow.contactEmail)) {
         await dispatchAlert({
           shipmentId: shipmentRow.id,
           shipmentTitle: shipmentRow.title,
@@ -840,6 +897,11 @@ apiRouter.post('/shipments/:id/alerts/trigger', async (req, res) => {
       dailyDemurrageNgn: shipmentRow.scenariosJson.scenarios.normal.dailyDemurrageNgn,
       documents: docs.map(mapDocument),
     });
+
+    if (!hasAlertRecipient(whatsappPhone, contactEmail)) {
+      res.status(400).json({ error: 'Enter a WhatsApp number or email address before sending an alert.' });
+      return;
+    }
 
     const alert = await dispatchAlert({
       shipmentId: shipmentRow.id,
@@ -1035,5 +1097,121 @@ apiRouter.get('/calibration/stats', async (_req, res) => {
   } catch (err) {
     console.error('Error computing calibration stats:', err);
     res.status(500).json({ error: 'Failed to compute calibration statistics.' });
+  }
+});
+
+// Bounded Document & Close-Out Bill Field Extraction
+const extractUploadSchema = z.object({
+  fileName: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(120),
+  base64Data: z.string().min(1),
+});
+
+apiRouter.post('/shipments/:id/documents/:docId/extract', async (req, res) => {
+  const idCheck = z.string().uuid().safeParse(req.params.id);
+  const docIdNum = Number(req.params.docId);
+  if (!idCheck.success || !Number.isInteger(docIdNum) || docIdNum <= 0) {
+    res.status(400).json({ error: 'Invalid shipment or document ID.' });
+    return;
+  }
+  const parsed = extractUploadSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid document upload payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const [shipmentRow] = await db
+      .select()
+      .from(shipments)
+      .where(eq(shipments.id, req.params.id))
+      .limit(1);
+    if (!shipmentRow) {
+      res.status(404).json({ error: 'Shipment not found.' });
+      return;
+    }
+
+    const [docRow] = await db
+      .select()
+      .from(shipmentDocuments)
+      .where(and(eq(shipmentDocuments.id, docIdNum), eq(shipmentDocuments.shipmentId, req.params.id)))
+      .limit(1);
+    if (!docRow) {
+      res.status(404).json({ error: 'Document not found for this shipment.' });
+      return;
+    }
+
+    const result = await extractDocumentFields({
+      mode: 'SHIPMENT_DOC',
+      fileName: parsed.data.fileName,
+      mimeType: parsed.data.mimeType,
+      base64Data: parsed.data.base64Data,
+      expectedShipment: {
+        hsCode: shipmentRow.hsCode,
+        fobUsd: Number(shipmentRow.fobUsd),
+        freightUsd: Number(shipmentRow.freightUsd),
+        insuranceUsd: Number(shipmentRow.insuranceUsd),
+        quantity: shipmentRow.quantity,
+      },
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof InvalidDocumentUploadError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    console.error('Error extracting shipment document fields:', err);
+    res.status(500).json({ error: 'Failed to extract fields from shipment document.' });
+  }
+});
+
+apiRouter.post('/shipments/:id/close-out/extract', async (req, res) => {
+  const idCheck = z.string().uuid().safeParse(req.params.id);
+  if (!idCheck.success) {
+    res.status(400).json({ error: 'Invalid shipment UUID.' });
+    return;
+  }
+  const parsed = extractUploadSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid bill upload payload', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const [shipmentRow] = await db
+      .select()
+      .from(shipments)
+      .where(eq(shipments.id, req.params.id))
+      .limit(1);
+    if (!shipmentRow) {
+      res.status(404).json({ error: 'Shipment not found.' });
+      return;
+    }
+
+    const result = await extractDocumentFields({
+      mode: 'CLOSE_OUT_BILL',
+      fileName: parsed.data.fileName,
+      mimeType: parsed.data.mimeType,
+      base64Data: parsed.data.base64Data,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof InvalidDocumentUploadError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    console.error('Error extracting close-out bill fields:', err);
+    res.status(500).json({ error: 'Failed to extract fields from close-out bill.' });
+  }
+});
+
+// Automated Alert Sweep (Free-day expiry, demurrage & mismatches)
+apiRouter.post('/alerts/run-sweep', async (_req, res) => {
+  try {
+    const result = await runAutomatedAlertSweep();
+    res.json(result);
+  } catch (err) {
+    console.error('Error running automated alert sweep:', err);
+    res.status(500).json({ error: 'Failed to run automated alert sweep.' });
   }
 });
