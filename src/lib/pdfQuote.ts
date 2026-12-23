@@ -24,8 +24,8 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
   const good = calc.scenarios.good;
   const bad = calc.scenarios.bad;
 
-  // Header band (deep maritime emerald)
-  doc.setFillColor(13, 74, 58);
+  // Header band (modern fintech emerald)
+  doc.setFillColor(5, 150, 105);
   doc.rect(0, 0, pageWidth, 92, 'F');
 
   let textStartX = margin;
@@ -77,25 +77,25 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
   let y = 118;
 
   // Client & Shipment Summary Box
-  doc.setFillColor(247, 246, 242);
-  doc.setDrawColor(229, 226, 217);
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
   doc.roundedRect(margin, y, pageWidth - margin * 2, 74, 6, 6, 'FD');
 
-  doc.setTextColor(23, 26, 23);
+  doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
   doc.text(shipment.title, margin + 14, y + 20);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.setTextColor(78, 86, 80);
+  doc.setTextColor(71, 85, 105);
   doc.text(`Client: ${shipment.clientName || 'Valued Importer'} ${shipment.clientPhone ? `(${shipment.clientPhone})` : ''}`, margin + 14, y + 37);
   doc.text(`HS Code: ${shipment.hsCode} (${shipment.agentVerifiedHs ? 'Agent Verified' : 'Pending Verification'})   |   Permit: ${shipment.tariff?.requiresPermit || 'None flagged'}`, margin + 14, y + 51);
   doc.text(`Route: China -> ${PORT_LABELS[shipment.portName]} (${MODE_LABELS[shipment.shipmentMode]})   |   Qty: ${shipment.quantity.toLocaleString('en-US')} units`, margin + 14, y + 65);
 
   // Decision Signal Pill inside box
   const badgeColor: [number, number, number] =
-    calc.decision === 'BUY' ? [15, 122, 82] : calc.decision === 'RENEGOTIATE' ? [180, 83, 9] : [185, 28, 28];
+    calc.decision === 'BUY' ? [5, 150, 105] : calc.decision === 'RENEGOTIATE' ? [217, 119, 6] : [220, 38, 38];
   doc.setFillColor(...badgeColor);
   doc.roundedRect(pageWidth - margin - 108, y + 12, 94, 24, 5, 5, 'F');
   doc.setTextColor(255, 255, 255);
@@ -106,7 +106,7 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
   y += 92;
 
   // Scenario Comparison Table
-  doc.setTextColor(13, 74, 58);
+  doc.setTextColor(5, 150, 105);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.text('1. Three-Scenario Profitability & Break-Even Analysis', margin, y);
@@ -115,9 +115,9 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
     startY: y + 8,
     margin: { left: margin, right: margin },
     theme: 'grid',
-    headStyles: { fillColor: [13, 74, 58], textColor: 255, fontSize: 8.5, fontStyle: 'bold' },
-    bodyStyles: { fontSize: 8.5, textColor: [23, 26, 23] },
-    alternateRowStyles: { fillColor: [250, 249, 245] },
+    headStyles: { fillColor: [5, 150, 105], textColor: 255, fontSize: 8.5, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 8.5, textColor: [15, 23, 42] },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
     head: [['Metric', 'Good Case', 'Normal Case', 'Bad Case']],
     body: [
       ['Unpaid Balance FX Rate', formatFxPdf(good.fxScenario, 0), formatFxPdf(normal.fxScenario, 0), formatFxPdf(bad.fxScenario, 0)],
@@ -148,7 +148,7 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
   y = ((doc as any).lastAutoTable?.finalY ?? y + 200) + 22;
 
   // Normal Case Customs Breakdown Table
-  doc.setTextColor(13, 74, 58);
+  doc.setTextColor(5, 150, 105);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.text('2. Nigeria Customs Assessment Breakdown (Normal Case)', margin, y);
@@ -161,8 +161,8 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
     startY: y + 8,
     margin: { left: margin, right: margin },
     theme: 'grid',
-    headStyles: { fillColor: [240, 238, 231], textColor: [23, 26, 23], fontSize: 8.5, fontStyle: 'bold' },
-    bodyStyles: { fontSize: 8.5, textColor: [23, 26, 23] },
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontSize: 8.5, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 8.5, textColor: [15, 23, 42] },
     head: [['Charge Line', 'Basis / Rate', 'Amount (NGN)']],
     body: [
       ['Assessed CIF Value', `${formatUsd(c.cifUsd)} @ ${formatFxPdf(shipment.customsFxRate, 0)}`, formatNgnPdf(c.cifNgn)],
@@ -192,7 +192,18 @@ export function exportBrandedQuotePdf(shipment: Shipment, branding: AgentBrandin
   doc.text(`• Port Benchmark: ${calc.provenance.portSource} (Effective ${calc.provenance.portEffectiveDate})`, margin, y + 50);
 
   if (shipment.agentNotes) {
-    doc.text(`Agent Note: ${shipment.agentNotes}`, margin, y + 66, { maxWidth: pageWidth - margin * 2 });
+    const noteLines = doc.splitTextToSize(
+      `Agent Note: ${shipment.agentNotes}`,
+      pageWidth - margin * 2,
+    ) as string[];
+    const noteHeight = noteLines.length * 11 + 8;
+    if (y + 66 + noteHeight > pageHeight - 76) {
+      doc.addPage();
+      y = margin;
+    } else {
+      y += 66;
+    }
+    doc.text(noteLines, margin, y);
   }
 
   // Footer Disclaimer Box (exact spec text)
