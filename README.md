@@ -8,10 +8,10 @@ Mobile-first web application built for Nigerian importers, wholesalers, and lice
 
 - **Frontend:** React + Vite + TypeScript + Tailwind CSS v4 (mobile-first, Warm Trade Ledger design)
 - **Backend:** Node.js + Express + TypeScript
-- **Database:** PostgreSQL 16 + Drizzle ORM
+- **Database:** PostgreSQL 16 + Drizzle ORM (defaults to embedded offline `@electric-sql/pglite` at `.data/pglite` with zero Docker or server install; automatically switches to standard `pg` when `DATABASE_URL=postgresql://...` is set)
 - **PDF Export:** `jsPDF` + `jspdf-autotable` for branded clearing-agent quotes
-- **AI Assist (Bounded):** Optional `GEMINI_API_KEY` (`gemini-2.5-flash`) strictly for ranking HS codes from the DB catalog — never for calculating duties, rates, or sums.
-- **Alerts:** WhatsApp-first queue (optional `WHATSAPP_WEBHOOK_URL`), with email fallback.
+- **AI Assist (Bounded):** Optional `GEMINI_API_KEY` (`gemini-2.5-flash`) strictly for ranking HS codes from the DB catalog and extracting literal fields from uploaded shipping documents / close-out bills — never for calculating duties, rates, or sums. Offline `.txt`/`.csv` receipts use a deterministic text parser.
+- **Alerts:** WhatsApp-first queue (optional `WHATSAPP_WEBHOOK_URL`), email webhook fallback (optional `EMAIL_WEBHOOK_URL`), and an hourly automated sweep scheduler (`ALERT_SWEEP_INTERVAL_MS`).
 
 ## Project Structure
 
@@ -31,25 +31,26 @@ Mobile-first web application built for Nigerian importers, wholesalers, and lice
 # 1. Install dependencies
 npm install
 
-# 2. Configure PostgreSQL (already running locally, or use Docker Compose)
-docker compose up -d   # optional if not using local PostgreSQL
-
-# 3. Migrate & seed PostgreSQL
+# 2. Initialize & seed database (uses embedded offline PGlite at .data/pglite — no Docker needed!)
+#    To use native Windows or cloud PostgreSQL instead, set DATABASE_URL=postgresql://... in .env
 npm run db:setup
 
-# 4. Run unit tests
+# 3. Run unit tests
 npm test
 
-# 5. Start API (3001) & Vite frontend (5173)
+# 4. Start API (3001) & Vite frontend (5173)
 npm run dev
 ```
 
 ## Environment Variables (`.env`)
 
-- `DATABASE_URL` — PostgreSQL connection string
+- `DATABASE_URL` — Optional; `postgresql://...` uses native/remote PostgreSQL (`pg`). Leave unset (or use `pglite://...`) for embedded offline PGlite.
+- `PGLITE_DATA_DIR` — Optional; custom directory for embedded PGlite storage (default `.data/pglite`)
 - `PORT` — Express API port (default `3001`)
-- `GEMINI_API_KEY` — Optional; enables Gemini 2.5 Flash HS ranking over the seeded catalog
+- `GEMINI_API_KEY` — Optional; enables Gemini 2.5 Flash HS ranking and PDF/image document field extraction
 - `WHATSAPP_WEBHOOK_URL` — Optional; dispatches queued WhatsApp alerts live
+- `EMAIL_WEBHOOK_URL` — Optional; dispatches fallback email alerts when no WhatsApp number is set
+- `ALERT_SWEEP_INTERVAL_MS` — Optional; interval in ms for the automated free-day/mismatch alert sweep (default `3600000`; set `0` to disable)
 
 ## Disclaimer
 
