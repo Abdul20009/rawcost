@@ -93,10 +93,10 @@ export const CATEGORY_LABELS: Record<TariffCategory, string> = {
 export const DOC_TYPE_LABELS: Record<DocumentType, string> = {
   INVOICE: 'Commercial Invoice',
   PACKING_LIST: 'Packing List',
-  BOL: 'Bill of Lading (B/L)',
-  FORM_M: 'Form M (CBN)',
-  PAAR: 'PAAR Assessment',
-  PERMIT: 'Regulatory Permit (SONCAP / NAFDAC)',
+  BOL: 'Bill of Lading',
+  FORM_M: 'Form M',
+  PAAR: 'Customs Assessment (PAAR)',
+  PERMIT: 'Product Permits (SONCAP / NAFDAC)',
 };
 
 /**
