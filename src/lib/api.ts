@@ -2,6 +2,7 @@ import type {
   ActualCostRecord,
   AlertLog,
   CalibrationStats,
+  DocumentExtractResponse,
   DocumentStatus,
   FobLevyType,
   PortName,
@@ -71,6 +72,7 @@ export const api = {
     portName: PortName;
     shipmentMode: ShipmentMode;
     parallelFxRate: number;
+    applyCalibration?: boolean;
     clientName?: string | null;
     clientPhone?: string | null;
     whatsappPhone?: string | null;
@@ -121,6 +123,39 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  extractShipmentDocument: (
+    shipmentId: string,
+    docId: number,
+    payload: { fileName: string; mimeType: string; base64Data: string },
+  ) =>
+    request<DocumentExtractResponse>(
+      `/api/shipments/${shipmentId}/documents/${docId}/extract`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  extractCloseOutBill: (
+    shipmentId: string,
+    payload: { fileName: string; mimeType: string; base64Data: string },
+  ) =>
+    request<DocumentExtractResponse>(
+      `/api/shipments/${shipmentId}/close-out/extract`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  runAlertSweep: () =>
+    request<{ checked: number; alertsQueued: number; alerts: AlertLog[] }>(
+      '/api/alerts/run-sweep',
+      {
+        method: 'POST',
+      },
+    ),
 
   triggerAlert: (
     shipmentId: string,
