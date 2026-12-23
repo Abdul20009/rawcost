@@ -7,7 +7,7 @@ Mobile-first web app for Nigerian importers and clearing agents on the **China-t
 ## Stack
 
 - **Frontend:** React 19 + Vite + TypeScript + Tailwind CSS v4 (hosted on **Cloudflare Pages**)
-- **Backend API:** **Cloudflare Workers** + **Hono** (pure Web-standard runtime, hourly cron alert sweep)
+- **Backend API:** **Cloudflare Pages Functions** (`/api/*` same-origin) + **Hono** (hourly alert-sweep cron Worker via `wrangler.worker.toml`)
 - **Database:** **Cloudflare D1** (SQLite, migrations in `migrations/`)
 - **PDF Export:** `jsPDF` + `jspdf-autotable` for branded quotes
 - **AI Assist (Optional & Bounded):** `GEMINI_API_KEY` (`gemini-2.5-flash`) strictly for product code matching and reading literal fields from uploaded PDFs/images — never for calculating duties, rates, or sums.
@@ -30,22 +30,22 @@ npm run dev:worker
 npm run dev:client
 ```
 
-## Deploy to Cloudflare (Workers + D1 + Pages)
+## Deploy to Cloudflare (Pages + Functions + D1 + Cron Worker)
 
 ```bash
-# 1. Provision D1 (copy returned database_id into wrangler.toml)
+# 1. Provision D1 (copy returned database_id into wrangler.toml and wrangler.worker.toml)
 wrangler d1 create rawcost-db
 
 # 2. Apply migrations & seed remote D1
 npm run db:migrate:remote
 npm run db:seed:remote
 
-# 3. Deploy Worker API
-npm run deploy:worker
-
-# 4. Build frontend pointing at your Worker URL & deploy to Pages
-VITE_API_URL=https://rawcost-api.<subdomain>.workers.dev npm run build
+# 3. Build frontend (same-origin /api/* via Pages Functions) & deploy to Pages
+npm run build
 npm run deploy:pages
+
+# 4. Deploy background hourly alert-sweep cron Worker (workers_dev = false)
+npm run deploy:worker
 ```
 
 ## Optional Worker Secrets

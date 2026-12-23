@@ -1,0 +1,13 @@
+name = "rawcost-api"
+main = "server/worker.ts"
+compatibility_date = "2025-05-01"
+workers_dev = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rawcost-db"
+database_id = "6d67aa2c-4ba3-44d1-a07a-1a16299f0e94"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["0 * * * *"]

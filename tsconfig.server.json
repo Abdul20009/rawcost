@@ -15,6 +15,6 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["server", "src/lib/types.ts", "src/lib/calculator.ts", "src/lib/format.ts"],
+  "include": ["server", "functions", "src/lib/types.ts", "src/lib/calculator.ts", "src/lib/format.ts"],
   "exclude": ["server/**/*.test.ts"]
 }
