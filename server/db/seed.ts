@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { count, eq } from 'drizzle-orm';
 import { buildDefaultScenarios, calculateDealCheck } from '../../src/lib/calculator.ts';
 import type { DocumentType, PortName, ShipmentMode, TariffCategory } from '../../src/lib/types.ts';
-import { db, pool } from './index.ts';
+import { closeDb, db, dbTargetLabel } from './index.ts';
 import {
   actualCosts,
   alertLogs,
@@ -88,6 +88,7 @@ function dateDaysAgo(days: number): string {
 }
 
 async function seed() {
+  console.log(`Seeding database (${dbTargetLabel})...`);
   console.log('Seeding tariff rates (30 items)...');
   for (const item of TARIFF_SEEDS) {
     await db
@@ -436,5 +437,5 @@ seed()
     process.exitCode = 1;
   })
   .finally(async () => {
-    await pool.end();
+    await closeDb();
   });
