@@ -1,6 +1,6 @@
-export type TariffCategory = 'PHONE_ACCESSORIES' | 'COMPUTER_PARTS' | 'SOLAR';
-export type PortName = 'APAPA' | 'TINCAN' | 'LEKKI';
-export type ShipmentMode = 'FCL_20FT' | 'FCL_40FT' | 'LCL';
+export type TariffCategory = 'MOBILE_DEVICES' | 'PHONE_ACCESSORIES' | 'COMPUTER_PARTS' | 'SOLAR';
+export type PortName = 'APAPA' | 'TINCAN' | 'LEKKI' | 'MMIA_AIR';
+export type ShipmentMode = 'FCL_20FT' | 'FCL_40FT' | 'LCL' | 'AIR_CARGO';
 export type FobLevyType = 'FCS_4' | 'CISS_1';
 export type ScenarioKey = 'good' | 'normal' | 'bad';
 export type DecisionSignal = 'BUY' | 'RENEGOTIATE' | 'SKIP';
@@ -51,6 +51,7 @@ export interface TariffSuggestResponse {
   query: string;
   suggestions: TariffSuggestion[];
   needsAgentReview: boolean;
+  noExactMatch?: boolean;
   rankingEngine: 'GEMINI_ASSIST' | 'DETERMINISTIC';
 }
 
