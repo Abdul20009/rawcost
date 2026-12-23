@@ -76,15 +76,18 @@ export const PORT_LABELS: Record<PortName, string> = {
   APAPA: 'Apapa Port',
   TINCAN: 'Tin Can Island',
   LEKKI: 'Lekki Deep Sea',
+  MMIA_AIR: 'Air Freight (MMIA / Lagos Airport)',
 };
 
 export const MODE_LABELS: Record<ShipmentMode, string> = {
   FCL_20FT: '20ft Full Container',
   FCL_40FT: '40ft Full Container',
   LCL: 'Shared Container (LCL)',
+  AIR_CARGO: 'Air Cargo (MMIA)',
 };
 
 export const CATEGORY_LABELS: Record<TariffCategory, string> = {
+  MOBILE_DEVICES: 'Phones & Tablets',
   PHONE_ACCESSORIES: 'Phone Accessories',
   COMPUTER_PARTS: 'Computer Parts',
   SOLAR: 'Solar Equipment',
