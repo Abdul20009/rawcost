@@ -8,22 +8,23 @@
     "dev:client": "vite",
     "db:migrate:local": "wrangler d1 migrations apply rawcost-db --local -c wrangler.worker.toml",
     "db:migrate:remote": "wrangler d1 migrations apply rawcost-db --remote -c wrangler.worker.toml",
-    "db:seed:local": "wrangler d1 execute rawcost-db --local -c wrangler.worker.toml --file=migrations/seed.sql",
-    "db:seed:remote": "wrangler d1 execute rawcost-db --remote -c wrangler.worker.toml --file=migrations/seed.sql",
     "deploy:worker": "wrangler deploy -c wrangler.worker.toml",
     "deploy:pages": "wrangler pages deploy dist --project-name=rawcost --branch=main",
     "test": "vitest run",
+    "test:api": "node server/integration.mjs",
     "test:watch": "vitest",
     "build": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && vite build"
   },
   "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
+    "decimal.js": "^10.6.0",
     "hono": "^4.10.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^1.95.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250501.0",
@@ -32,6 +33,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "prettier": "^3.10.3",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.8.2",
     "vite": "^8.4.5",

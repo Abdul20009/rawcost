@@ -89,10 +89,26 @@ describe('buildShipmentDeskAlertMessage', () => {
       NOW,
     );
     expect(healthy.alertType).toBe('STATUS_DIGEST');
-    expect(healthy.message).toContain('tracking healthy');
+    expect(healthy.message).toContain('No checklist warnings');
   });
 });
 
+it('counts Lagos days across midnight and charges only beyond free time', () => {
+  const p = {
+    title: 'Test',
+    portName: 'APAPA' as const,
+    arrivalDate: '2026-12-21',
+    freeDays: 2,
+    dailyDemurrageNgn: 500,
+    documents: [],
+  };
+  expect(buildShipmentDeskAlertMessage(p, new Date('2026-12-23T22:59:00Z')).alertType).toBe(
+    'FREE_DAY_WARNING',
+  );
+  expect(buildShipmentDeskAlertMessage(p, new Date('2026-12-23T23:00:00Z')).alertType).toBe(
+    'DEMURRAGE_ACTIVE',
+  );
+});
 describe('evaluateAutomatedAlertCandidate', () => {
   const baseParams = {
     shipmentId: 'ship-1',

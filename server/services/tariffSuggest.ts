@@ -225,7 +225,7 @@ function deterministicScore(
   }
 
   // Strong smartphone / mobile handset alias match (when not asking for an accessory).
-  if (tariff.hsCode === SMARTPHONE_HS_CODE && hasSmartphoneSignal && !hasExplicitAccessoryWord) {
+  if (tariff.hsCode.startsWith('8517.13') && hasSmartphoneSignal && !hasExplicitAccessoryWord) {
     const uniqueHits = smartphoneMatches.length > 0 ? smartphoneMatches : ['phone'];
     const confidence = Math.min(96, 82 + Math.min(uniqueHits.length, 3) * 5);
     return {
@@ -319,10 +319,10 @@ async function tryGeminiRanking(
 
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {

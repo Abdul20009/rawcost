@@ -1,306 +1,221 @@
-import type {
-  CustomsBreakdown,
-  DealCalculationInput,
-  DealCalculationResult,
-  DecisionSignal,
-  FobLevyType,
-  PortChargeBenchmark,
-  ScenarioInput,
-  ScenarioKey,
-  ScenarioResult,
-  ScenarioSet,
-  VarianceLine,
-  VarianceReport,
-} from './types.ts';
+import type Decimal from 'decimal.js';
+import {
+  MoneyDecimal as D,
+  productValue,
+  decimal as d,
+  depositAmount,
+  orderSchema,
+  type Order,
+  type Actual,
+} from './order.ts';
 
-export const SURCHARGE_RATE = 0.07;
-export const ETLS_RATE = 0.005;
-export const VAT_RATE = 0.075;
-export const FCS_RATE = 0.04;
-export const CISS_RATE = 0.01;
+const money = (x: Decimal) => x.toDecimalPlaces(2);
+const sum = (values: Decimal[]) => values.reduce((a, b) => a.plus(b), new D(0));
+const percent = (amount: Decimal, rate: string) => money(amount.times(rate || 0).div(100));
 
-export function getFobLevyRate(fobLevyType: FobLevyType): number {
-  return fobLevyType === 'CISS_1' ? CISS_RATE : FCS_RATE;
-}
-
-export function calculateCustomsBreakdown(params: {
-  fobUsd: number;
-  freightUsd: number;
-  insuranceUsd: number;
-  customsFxRate: number;
-  valuationUplift: number;
-  dutyRate: number;
-  fobLevyType: FobLevyType;
-  isVatExempt: boolean;
-}): CustomsBreakdown {
-  const {
-    fobUsd,
-    freightUsd,
-    insuranceUsd,
-    customsFxRate,
-    valuationUplift,
-    dutyRate,
-    fobLevyType,
-    isVatExempt,
-  } = params;
-
-  const uplift = Math.max(1.0, valuationUplift);
-  const cifUsd = fobUsd + freightUsd + insuranceUsd;
-  const cifNgn = cifUsd * customsFxRate * uplift;
-  const fobNgn = fobUsd * customsFxRate * uplift;
-
-  const importDutyNgn = cifNgn * dutyRate;
-  const surchargeNgn = SURCHARGE_RATE * importDutyNgn;
-  const fobLevyRate = getFobLevyRate(fobLevyType);
-  const fobLevyNgn = fobNgn * fobLevyRate;
-  const etlsNgn = ETLS_RATE * cifNgn;
-  const vatBaseNgn = cifNgn + importDutyNgn + surchargeNgn + fobLevyNgn + etlsNgn;
-  const vatNgn = isVatExempt ? 0 : VAT_RATE * vatBaseNgn;
-  const totalCustomsNgn = importDutyNgn + surchargeNgn + fobLevyNgn + etlsNgn + vatNgn;
-
-  return {
-    cifUsd,
-    cifNgn,
-    fobNgn,
-    importDutyNgn,
-    surchargeNgn,
-    fobLevyType,
-    fobLevyRate,
-    fobLevyNgn,
-    etlsNgn,
-    vatBaseNgn,
-    vatNgn,
-    isVatExempt,
-    totalCustomsNgn,
-  };
-}
-
-export function calculateScenario(
-  key: ScenarioKey,
-  deal: DealCalculationInput,
-  scenario: ScenarioInput,
-): ScenarioResult {
-  const safeQty = Math.max(1, deal.quantity);
-  const cifUsd = deal.fobUsd + deal.freightUsd + deal.insuranceUsd;
-  const clampedPaidUsd = Math.max(0, Math.min(deal.paidUsd, cifUsd));
-  const unpaidUsd = Math.max(0, cifUsd - clampedPaidUsd);
-
-  const customs = calculateCustomsBreakdown({
-    fobUsd: deal.fobUsd,
-    freightUsd: deal.freightUsd,
-    insuranceUsd: deal.insuranceUsd,
-    customsFxRate: deal.customsFxRate,
-    valuationUplift: scenario.valuationUplift,
-    dutyRate: deal.dutyRate,
-    fobLevyType: deal.fobLevyType,
-    isVatExempt: deal.isVatExempt,
+// Round cumulative shares to kobo. The final boundary is exactly the invoice total.
+export function distribute(amount: Decimal, weights: Decimal[]) {
+  const total = sum(weights);
+  let through = new D(0),
+    assigned = new D(0);
+  return weights.map((weight, i) => {
+    through = through.add(weight);
+    const end = i === weights.length - 1 ? money(amount) : money(amount.mul(through).div(total));
+    const share = end.minus(assigned);
+    assigned = end;
+    return share;
   });
+}
 
-  const paidCostNgn = clampedPaidUsd * deal.paidFxRate;
-  const unpaidCostNgn = unpaidUsd * scenario.fxScenario;
-  const goodsCostNgn = paidCostNgn + unpaidCostNgn;
-
-  const demurrageTotalNgn = Math.max(0, scenario.demurrageDays) * Math.max(0, scenario.dailyDemurrageNgn);
-  const portTotalNgn = Math.max(0, scenario.portAndTruckingNgn) + demurrageTotalNgn;
-
-  const totalLandedCostNgn = goodsCostNgn + customs.totalCustomsNgn + portTotalNgn;
-  const costPerUnitNgn = totalLandedCostNgn / safeQty;
-  const revenueNgn = safeQty * deal.sellingPriceNgn;
-  const profitNgn = revenueNgn - totalLandedCostNgn;
-  const marginPct = revenueNgn > 0 ? (profitNgn / revenueNgn) * 100 : 0;
-
-  // Break-Even Dollar Rate on unpaid USD balance
-  const breakEvenFxRate =
-    unpaidUsd > 0
-      ? (revenueNgn - paidCostNgn - customs.totalCustomsNgn - portTotalNgn) / unpaidUsd
-      : null;
-
-  // Break-Even Delay Days before net profit hits zero (evaluated from 0 demurrage days)
-  const profitAtZeroDemurrageNgn =
-    revenueNgn - (goodsCostNgn + customs.totalCustomsNgn + Math.max(0, scenario.portAndTruckingNgn));
-  let breakEvenDelayDays: number | null;
-  if (scenario.dailyDemurrageNgn <= 0) {
-    breakEvenDelayDays = null;
-  } else if (profitAtZeroDemurrageNgn > 0) {
-    breakEvenDelayDays = Math.floor(profitAtZeroDemurrageNgn / scenario.dailyDemurrageNgn);
-  } else {
-    breakEvenDelayDays = 0;
-  }
-
+export function calculateCustomsBreakdown(
+  value: Decimal,
+  fob: Decimal,
+  product: Order['products'][number],
+  o: Order,
+) {
+  const duty = percent(value, product.duty);
+  const surcharge = percent(duty, o.surcharge);
+  const fobFee = percent(fob, o.fob);
+  const etls = percent(value, o.etls);
+  const levy = percent(value, product.levy);
+  const other = money(d(product.extraTax));
+  const beforeVat = sum([duty, surcharge, fobFee, etls, levy, other]);
+  const vatBase = value.add(beforeVat);
+  const vat = percent(vatBase, product.vat);
   return {
-    ...scenario,
-    key,
+    value,
+    fob,
+    duty,
+    surcharge,
+    fobFee,
+    etls,
+    levy,
+    other,
+    vatBase,
+    vat,
+    total: beforeVat.plus(vat),
+  };
+}
+
+export function calculate(input: Order) {
+  const o = orderSchema.parse(input);
+  const values = o.products.map((p) => productValue(o, p));
+  const invoice = sum(values);
+  const measures = o.products.map((p) => d(p.measure));
+  const measured = o.basis === 'kg' || o.basis === 'cbm';
+  const units = measured ? sum(measures) : new D(o.basis === 'container' ? o.containers : 1);
+  const freight = units.mul(o.freight);
+  const insurance = d(o.insurance);
+  const shipping = freight.plus(insurance);
+  const paid = depositAmount(o, invoice);
+  const balance = invoice.minus(paid);
+  const paidCost = money(paid.mul(o.currency === 'NGN' ? 1 : o.paidFx || 0));
+  const other = sum(o.expenses.map((e) => money(d(e.cost))));
+  const sales = o.products.every((p) => p.sell !== '')
+    ? sum(o.products.map((p) => money(d(p.sell).mul(p.qty))))
+    : null;
+  const exposure = (c: string) =>
+    (o.currency === c ? balance : new D(0)).plus(o.freightCurrency === c ? shipping : 0);
+  const fx = (c: string, customs = false) =>
+    c === 'NGN'
+      ? new D(1)
+      : c === 'USD'
+        ? d(customs ? o.customsUsd : o.usd)
+        : d(customs ? o.customsCny : o.cny);
+  const splitFreight = (rate: Decimal) =>
+    distribute(freight.mul(rate), measured ? measures : values);
+  const splitInsurance = (rate: Decimal) => distribute(insurance.mul(rate), values);
+  const quoted = distribute(o.cover === 'quoted' ? d(o.quote) : new D(0), values);
+  function scenario(r?: Order['whatIf'][number]) {
+    const rate = (c: string) =>
+      c === o.currency && c !== 'NGN' && r?.fx
+        ? d(r.fx)
+        : c !== o.currency && c !== 'NGN' && r?.freightFx
+          ? d(r.freightFx)
+          : fx(c);
+    const uplift = d(o.cover === 'itemised' ? r?.uplift || '0' : '0')
+      .div(100)
+      .plus(1);
+    const goods = paidCost.add(money(balance.mul(rate(o.currency))));
+    const purchase = distribute(goods, values);
+    const transit = splitFreight(rate(o.freightCurrency));
+    const cover = splitInsurance(rate(o.freightCurrency));
+    const assessedFreight = splitFreight(fx(o.freightCurrency, true).mul(uplift));
+    const assessedInsurance = splitInsurance(fx(o.freightCurrency, true).mul(uplift));
+    const local = money(d(r?.local || o.local));
+    const days = Math.max(0, Number(r?.days || o.days) - Number(o.free));
+    const delay = money(d(o.daily).times(days));
+    const shared = distribute(sum([local, delay, other]), values);
+    const lines = o.products.map((p, i) => {
+      const fob = money(values[i].mul(fx(o.currency, true)).mul(uplift));
+      const tax =
+        o.cover === 'itemised'
+          ? calculateCustomsBreakdown(
+              sum([fob, assessedFreight[i], assessedInsurance[i]]),
+              fob,
+              p,
+              o,
+            )
+          : null;
+      const customs = tax?.total ?? quoted[i];
+      const transport = transit[i].plus(cover[i]);
+      const cost = sum([purchase[i], transport, customs, shared[i]]);
+      const profit = p.sell ? money(d(p.sell).mul(p.qty)).minus(cost) : null;
+      return {
+        product: p,
+        goods: purchase[i],
+        transport,
+        customs,
+        tax,
+        shared: shared[i],
+        cost,
+        unit: cost.div(p.qty),
+        profit,
+      };
+    });
+    const customs = sum(lines.map((l) => l.customs));
+    const shippingCost = sum(lines.map((l) => l.transport));
+    const cost = sum(lines.map((l) => l.cost));
+    const profit = sales?.minus(cost) ?? null;
+    if (cost.isZero())
+      throw new Error('Order exceeds the available precision. Check quantities and rates.');
+    if (cost.gt('9999999999999') || sales?.gt('9999999999999'))
+      throw new Error('Order exceeds the ₦9,999,999,999,999 limit.');
+    return {
+      lines,
+      goods,
+      shipping: shippingCost,
+      customs,
+      days,
+      local,
+      delay,
+      other,
+      cost,
+      sales,
+      profit,
+      margin: sales?.gt(0) ? profit!.mul(100).div(sales) : null,
+    };
+  }
+  const base = scenario();
+  const breakEven = (c: 'USD' | 'CNY') => {
+    const due = exposure(c);
+    if (!base.profit || due.isZero()) return null;
+    const variable = (o.currency === c ? base.goods.minus(paidCost) : new D(0)).plus(
+      o.freightCurrency === c ? base.shipping : 0,
+    );
+    return base.profit.plus(variable).div(due);
+  };
+  const days = base.profit && +o.daily ? base.profit.plus(base.delay).div(o.daily).floor() : null;
+  return {
+    invoice,
+    freight,
+    shipping,
+    paid,
+    paidCost,
+    balance,
+    exposure,
+    base,
+    breakEven,
+    days,
+    alternatives: o.whatIf.map((r) => scenario(r)),
+  };
+}
+export type Result = ReturnType<typeof calculate>;
+export function reconcile(a: Actual) {
+  const goods = money(d(a.goods)),
+    shipping = money(d(a.shipping)),
+    customs = money(d(a.customs)),
+    local = money(d(a.local)),
+    delay = money(d(a.delay)),
+    other = money(d(a.other)),
+    sales = money(d(a.sales));
+  const cost = sum([goods, shipping, customs, local, delay, other]);
+  const profit = sales.minus(cost);
+  return {
+    goods,
+    shipping,
     customs,
-    paidUsd: clampedPaidUsd,
-    unpaidUsd,
-    paidCostNgn,
-    unpaidCostNgn,
-    goodsCostNgn,
-    demurrageTotalNgn,
-    portTotalNgn,
-    totalLandedCostNgn,
-    costPerUnitNgn,
-    revenueNgn,
-    profitNgn,
-    marginPct,
-    breakEvenFxRate,
-    profitAtZeroDemurrageNgn,
-    breakEvenDelayDays,
+    local,
+    delay,
+    other,
+    sales,
+    cost,
+    profit,
+    margin: sales.gt(0) ? profit.mul(100).div(sales) : null,
   };
 }
-
-export function buildDefaultScenarios(
-  parallelFxRate: number,
-  benchmark: Pick<PortChargeBenchmark, 'portAndTruckingNgn' | 'dailyDemurrageNgn'>,
-): ScenarioSet {
-  return {
-    good: {
-      label: 'Good Case',
-      fxScenario: Math.round(parallelFxRate),
-      valuationUplift: 1.0,
-      portAndTruckingNgn: Math.round(benchmark.portAndTruckingNgn),
-      demurrageDays: 0,
-      dailyDemurrageNgn: Math.round(benchmark.dailyDemurrageNgn),
-    },
-    normal: {
-      label: 'Normal Case',
-      fxScenario: Math.round(parallelFxRate * 1.05),
-      valuationUplift: 1.0,
-      portAndTruckingNgn: Math.round(benchmark.portAndTruckingNgn),
-      demurrageDays: 2,
-      dailyDemurrageNgn: Math.round(benchmark.dailyDemurrageNgn),
-    },
-    bad: {
-      label: 'Bad Case',
-      fxScenario: Math.round(parallelFxRate * 1.15),
-      valuationUplift: 1.2,
-      portAndTruckingNgn: Math.round(benchmark.portAndTruckingNgn * 1.15),
-      demurrageDays: 7,
-      dailyDemurrageNgn: Math.round(benchmark.dailyDemurrageNgn),
-    },
-  };
-}
-
-export function evaluateDecisionSignal(
-  normal: Pick<ScenarioResult, 'profitNgn' | 'marginPct'>,
-  bad: Pick<ScenarioResult, 'profitNgn'>,
-  targetMarginPct: number,
-): { decision: DecisionSignal; reason: string } {
-  if (normal.profitNgn <= 0) {
+export function estimate(o: Order): { result: Result | null; error: string } {
+  try {
+    return { result: calculate(o), error: '' };
+  } catch (e) {
+    const first = (e as { issues?: { path: string[]; message: string }[] }).issues?.[0];
     return {
-      decision: 'SKIP',
-      reason: `Normal case projects a net loss (${normal.marginPct.toFixed(1)}% margin). Re-price or walk away before wiring funds.`,
+      result: null,
+      error: first
+        ? first.message
+        : e instanceof Error && e.message.startsWith('Order exceeds')
+          ? e.message
+          : 'Check the amounts and percentages.',
     };
   }
-  if (normal.marginPct >= targetMarginPct && bad.profitNgn > 0) {
-    return {
-      decision: 'BUY',
-      reason: `Normal margin (${normal.marginPct.toFixed(1)}%) clears your ${targetMarginPct.toFixed(1)}% target and stays profitable in the Bad case.`,
-    };
-  }
-  if (bad.profitNgn <= 0) {
-    return {
-      decision: 'RENEGOTIATE',
-      reason: `Normal case is profitable (${normal.marginPct.toFixed(1)}%), but the Bad case turns negative. Renegotiate FOB, freight, or FX terms.`,
-    };
-  }
-  return {
-    decision: 'RENEGOTIATE',
-    reason: `Normal margin (${normal.marginPct.toFixed(1)}%) is below your ${targetMarginPct.toFixed(1)}% target. Push supplier price down or raise selling price.`,
-  };
-}
-
-export function calculateDealCheck(
-  deal: DealCalculationInput,
-  scenarioInputs: ScenarioSet,
-): DealCalculationResult {
-  const good = calculateScenario('good', deal, scenarioInputs.good);
-  const normal = calculateScenario('normal', deal, scenarioInputs.normal);
-  const bad = calculateScenario('bad', deal, scenarioInputs.bad);
-  const { decision, reason } = evaluateDecisionSignal(normal, bad, deal.targetMarginPct);
-
-  return {
-    decision,
-    decisionReason: reason,
-    targetMarginPct: deal.targetMarginPct,
-    scenarios: { good, normal, bad },
-    provenance: deal.provenance,
-  };
-}
-
-function makeVarianceLine(
-  key: VarianceLine['key'],
-  label: string,
-  estimatedNgn: number,
-  actualNgn: number,
-): VarianceLine {
-  const varianceNgn = actualNgn - estimatedNgn;
-  const variancePct = estimatedNgn > 0 ? (varianceNgn / estimatedNgn) * 100 : actualNgn > 0 ? 100 : 0;
-  return {
-    key,
-    label,
-    estimatedNgn,
-    actualNgn,
-    varianceNgn,
-    variancePct,
-  };
-}
-
-export function calculateVarianceReport(params: {
-  shipmentId: string;
-  quantity: number;
-  normalScenario: ScenarioResult;
-  actualCustomsNgn: number;
-  actualPortTruckingNgn: number;
-  actualDemurrageNgn: number;
-}): VarianceReport {
-  const { shipmentId, quantity, normalScenario, actualCustomsNgn, actualPortTruckingNgn, actualDemurrageNgn } = params;
-  const safeQty = Math.max(1, quantity);
-
-  const estCustoms = normalScenario.customs.totalCustomsNgn;
-  const estPort = normalScenario.portAndTruckingNgn;
-  const estDemurrage = normalScenario.demurrageTotalNgn;
-
-  const estClearingTotal = estCustoms + estPort + estDemurrage;
-  const actClearingTotal = actualCustomsNgn + actualPortTruckingNgn + actualDemurrageNgn;
-
-  const lines: VarianceLine[] = [
-    makeVarianceLine('customs', 'Nigeria Customs Duty & Levies', estCustoms, actualCustomsNgn),
-    makeVarianceLine('port_trucking', 'Port, Terminal & Trucking', estPort, actualPortTruckingNgn),
-    makeVarianceLine('demurrage', 'Demurrage & Storage', estDemurrage, actualDemurrageNgn),
-    makeVarianceLine('total_clearing', 'Total Clearing & Port Costs', estClearingTotal, actClearingTotal),
-  ];
-
-  const estimatedTotalLandedNgn = normalScenario.totalLandedCostNgn;
-  const actualTotalLandedNgn = normalScenario.goodsCostNgn + actClearingTotal;
-
-  const estimatedCostPerUnitNgn = estimatedTotalLandedNgn / safeQty;
-  const actualCostPerUnitNgn = actualTotalLandedNgn / safeQty;
-
-  const estimatedProfitNgn = normalScenario.revenueNgn - estimatedTotalLandedNgn;
-  const actualProfitNgn = normalScenario.revenueNgn - actualTotalLandedNgn;
-
-  const estimatedMarginPct =
-    normalScenario.revenueNgn > 0 ? (estimatedProfitNgn / normalScenario.revenueNgn) * 100 : 0;
-  const actualMarginPct =
-    normalScenario.revenueNgn > 0 ? (actualProfitNgn / normalScenario.revenueNgn) * 100 : 0;
-
-  const totalVarianceNgn = actualTotalLandedNgn - estimatedTotalLandedNgn;
-  const totalVariancePct =
-    estimatedTotalLandedNgn > 0 ? (totalVarianceNgn / estimatedTotalLandedNgn) * 100 : 0;
-
-  return {
-    shipmentId,
-    lines,
-    estimatedTotalLandedNgn,
-    actualTotalLandedNgn,
-    estimatedCostPerUnitNgn,
-    actualCostPerUnitNgn,
-    estimatedProfitNgn,
-    actualProfitNgn,
-    estimatedMarginPct,
-    actualMarginPct,
-    totalVarianceNgn,
-    totalVariancePct,
-  };
 }
